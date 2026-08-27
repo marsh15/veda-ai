@@ -1,0 +1,206 @@
+import { z } from "zod";
+
+/** Coordinates always use a top-left origin and normalized [0, 1] values. */
+export const ConfidenceSchema = z.enum(["high", "medium", "low"]);
+
+export const NormalizedPointSchema = z
+  .object({
+    x: z.number().min(0).max(1),
+    y: z.number().min(0).max(1),
+  })
+  .strict();
+
+export const NormalizedRectSchema = z
+  .object({
+    x: z.number().min(0).max(1),
+    y: z.number().min(0).max(1),
+    width: z.number().positive().max(1),
+    height: z.number().positive().max(1),
+  })
+  .strict()
+  .superRefine((rect, context) => {
+    if (rect.x + rect.width > 1) {
+      context.addIssue({ code: "custom", message: "rect must fit within normalized page width", path: ["width"] });
+    }
+    if (rect.y + rect.height > 1) {
+      context.addIssue({ code: "custom", message: "rect must fit within normalized page height", path: ["height"] });
+    }
+  });
+
+export const NormalizedRegionSchema = z
+  .object({
+    pageIndex: z.number().int().min(0),
+    rect: NormalizedRectSchema,
+    polygon: z.array(NormalizedPointSchema).min(3).optional(),
+    source: z.enum(["vision-lines", "gemini-visual", "geometric-fallback"]),
+    confidence: ConfidenceSchema,
+  })
+  .strict();
+
+export const QuestionSchema = z
+  .object({
+    id: z.string().uuid(),
+    ordinal: z.number().int().positive(),
+    printedLabel: z.string().min(1),
+    number: z.string().min(1),
+    part: z.string().min(1).nullable(),
+    sharedStem: z.string().min(1).nullable(),
+    text: z.string().min(1),
+    effectiveText: z.string().min(1),
+    maxMarks: z.number().positive().nullable(),
+    sourceRegions: z.array(NormalizedRegionSchema),
+    confidence: ConfidenceSchema,
+    warnings: z.array(z.string()),
+  })
+  .strict();
+
+export const AnswerCandidateSchema = z
+  .object({
+    id: z.string().uuid(),
+    printedLabel: z.string().min(1).nullable(),
+    normalizedLabel: z.string().min(1).nullable(),
+    transcription: z.string().min(1),
+    visualDescription: z.string().min(1).nullable(),
+    regions: z.array(NormalizedRegionSchema).min(1),
+    confidence: ConfidenceSchema,
+  })
+  .strict();
+
+export const AnswerMappingSchema = z
+  .object({
+    questionId: z.string().uuid(),
+    answerCandidateIds: z.array(z.string().uuid()),
+    status: z.enum(["answered", "unanswered", "needs-review"]),
+    basis: z.enum(["explicit-label", "semantic", "continuation", "user-confirmed", "none"]),
+    confidence: ConfidenceSchema,
+    conflictReason: z.string().min(1).nullable(),
+  })
+  .strict()
+  .superRefine((mapping, context) => {
+    if (mapping.status === "unanswered" && mapping.answerCandidateIds.length !== 0) {
+      context.addIssue({ code: "custom", message: "unanswered mappings cannot contain answers", path: ["answerCandidateIds"] });
+    }
+    if (mapping.status === "answered" && mapping.answerCandidateIds.length === 0) {
+      context.addIssue({ code: "custom", message: "answered mappings require an answer", path: ["answerCandidateIds"] });
+    }
+  });
+
+export const GradeSchema = z
+  .object({
+    questionId: z.string().uuid(),
+    status: z.enum(["graded", "unanswered", "unavailable"]),
+    score: z.number().min(0).nullable(),
+    maxScore: z.number().positive().nullable(),
+    verdict: z.enum(["correct", "partial", "incorrect", "not-gradable"]),
+    feedback: z.string().min(1).nullable(),
+    confidence: ConfidenceSchema,
+    assumptions: z.array(z.string()),
+  })
+  .strict()
+  .superRefine((grade, context) => {
+    if (grade.score !== null && grade.maxScore !== null && grade.score > grade.maxScore) {
+      context.addIssue({ code: "custom", message: "score cannot exceed maxScore", path: ["score"] });
+    }
+  });
+
+export const MappingRequestSchema = z
+  .object({
+    questions: z.array(QuestionSchema).min(1),
+    answerCandidates: z.array(AnswerCandidateSchema),
+  })
+  .strict();
+
+export const MappingResultSchema = z
+  .object({
+    mappings: z.array(AnswerMappingSchema),
+    unansweredQuestionIds: z.array(z.string().uuid()),
+    unmatchedCandidateIds: z.array(z.string().uuid()),
+    conflicts: z.array(z.string()),
+    confidence: ConfidenceSchema,
+  })
+  .strict();
+
+export const GradeRequestSchema = z
+  .object({
+    questions: z.array(QuestionSchema).min(1),
+    answerCandidates: z.array(AnswerCandidateSchema),
+    mappings: z.array(AnswerMappingSchema),
+  })
+  .strict();
+
+export const GradeSummarySchema = z
+  .object({
+    grades: z.array(GradeSchema),
+    totalScore: z.number().min(0).nullable(),
+    totalMaxScore: z.number().positive().nullable(),
+    summary: z.string().min(1),
+    provisional: z.literal(true),
+  })
+  .strict();
+
+export const AnalyzePageRequestSchema = z
+  .object({
+    kind: z.enum(["questions", "answers"]),
+    pageIndex: z.number().int().min(0),
+    pageCount: z.number().int().positive().max(20),
+    sourceWidth: z.number().int().positive(),
+    sourceHeight: z.number().int().positive(),
+    pageHash: z.string().regex(/^[a-f0-9]{64}$/i, "pageHash must be a SHA-256 hash"),
+    questionIndex: z.array(z.object({ id: z.string().uuid(), printedLabel: z.string().min(1) }).strict()).optional(),
+  })
+  .strict()
+  .superRefine((input, context) => {
+    if (input.pageIndex >= input.pageCount) {
+      context.addIssue({ code: "custom", message: "pageIndex must be lower than pageCount", path: ["pageIndex"] });
+    }
+  });
+
+export const AnalyzePageResultSchema = z
+  .object({
+    kind: z.enum(["questions", "answers"]),
+    pageIndex: z.number().int().min(0),
+    questions: z.array(QuestionSchema),
+    answerCandidates: z.array(AnswerCandidateSchema),
+    warnings: z.array(z.string()),
+    confidence: ConfidenceSchema,
+    mocked: z.literal(true),
+  })
+  .strict();
+
+export const ApiErrorSchema = z
+  .object({
+    requestId: z.string().uuid(),
+    stage: z.enum(["validation", "analysis", "mapping", "grading", "internal"]),
+    code: z.string().min(1),
+    message: z.string().min(1),
+    retriable: z.boolean(),
+  })
+  .strict();
+
+export const HealthResponseSchema = z
+  .object({
+    status: z.literal("ready"),
+    mode: z.literal("mock"),
+    providers: z
+      .object({
+        visionConfigured: z.boolean(),
+        geminiConfigured: z.boolean(),
+        model: z.string().min(1),
+      })
+      .strict(),
+  })
+  .strict();
+
+export type Confidence = z.infer<typeof ConfidenceSchema>;
+export type NormalizedRegion = z.infer<typeof NormalizedRegionSchema>;
+export type Question = z.infer<typeof QuestionSchema>;
+export type AnswerCandidate = z.infer<typeof AnswerCandidateSchema>;
+export type AnswerMapping = z.infer<typeof AnswerMappingSchema>;
+export type Grade = z.infer<typeof GradeSchema>;
+export type MappingRequest = z.infer<typeof MappingRequestSchema>;
+export type MappingResult = z.infer<typeof MappingResultSchema>;
+export type GradeRequest = z.infer<typeof GradeRequestSchema>;
+export type GradeSummary = z.infer<typeof GradeSummarySchema>;
+export type AnalyzePageRequest = z.infer<typeof AnalyzePageRequestSchema>;
+export type AnalyzePageResult = z.infer<typeof AnalyzePageResultSchema>;
+export type HealthResponse = z.infer<typeof HealthResponseSchema>;
