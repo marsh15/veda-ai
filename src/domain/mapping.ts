@@ -108,7 +108,7 @@ export function mapAnswers(questions: Question[], answerCandidates: AnswerCandid
         question.id,
         buildMapping(
           question.id,
-          baseCandidates.map((candidate) => candidate.id),
+          [...baseCandidates, ...continuations].map((candidate) => candidate.id),
           "needs-review",
           "none",
           "low",

@@ -1,36 +1,45 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# VedaAI assessment mapping
 
-## Getting Started
+VedaAI is a privacy-minded Next.js workspace for reviewing handwritten assessment answers beside their printed questions. It includes a clearly labelled local sample so the core mapping interaction can be evaluated without provider keys.
 
-First, run the development server:
+## What works today
+
+- Upload validation for one question document and one answer document (PDF, JPEG, PNG, WebP; 10 MB / 20-page logical-document limits).
+- Fixture-backed extraction results containing printed subparts, out-of-order labels, an unanswered question, an unmatched response, a diagram, and an answer that continues onto another page.
+- Explicit-label-first mapping, continuation handling, visible unmatched/unanswered states, manual reassignment and clearing.
+- Normalized `[0,1]` source-page regions rendered as responsive overlays, with 80–125% zoom and next/previous region navigation.
+- Responsive review workspace: desktop panes and mobile `Questions | Answer sheet` tabs.
+- Strict Zod contracts and no-store API responses for `/api/health`, `/api/analyze-page`, `/api/map`, and `/api/grade`.
+
+## Run locally
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
+pnpm install
+cp .env.example .env.local
 pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Then open `http://localhost:3000`. Choose **Explore precomputed sample** to exercise the complete review flow without sending a network request or needing credentials.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```bash
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Architecture
 
-## Learn More
+Files stay in browser memory. The interactive app deliberately never posts originals to its route handlers. Page-level OCR and AI adapters are isolated behind the typed `POST /api/analyze-page` boundary, where production code should send compressed, individually validated page payloads and parse every provider response with the schemas in `src/domain/schemas.ts`.
 
-To learn more about Next.js, take a look at the following resources:
+The repository currently ships a deterministic mock adapter to make the sample testable without credentials. It is intentionally labelled in the UI and API; it is not presented as live OCR, Gemini extraction, or grading.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+`src/domain/mapping.ts` resolves answers in this order: unique explicit label, labelled continuation, unambiguous high-confidence semantic candidate, then visible review/unmatched results. It does not overwrite an explicit match. `src/domain/grading.ts` returns provisional feedback only and never prevents mapping from completing.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Provider configuration for production
 
-## Deploy on Vercel
+Set server-only `GEMINI_API_KEY`, `GEMINI_MODEL`, and a least-privilege Google Cloud Vision credential in the deployment environment. Do not use `NEXT_PUBLIC_` names, log documents/OCR text/prompts, or enable live provider tests in CI. Add API restrictions, billing alerts, request payload caps, and privacy review before handling real student material.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Privacy and limits
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+This starter has no database, authentication, RAG, vector store, queue, or persistence. Refreshing clears the local session. The visible grade is explicitly “AI-estimated feedback” because no answer key or rubric is supplied. Live handwriting OCR and Gemini visual extraction are adapter integration work still required before a production deployment can process real documents.
