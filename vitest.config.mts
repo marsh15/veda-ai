@@ -8,5 +8,16 @@ export default defineConfig({
   test: {
     include: ["tests/**/*.test.ts"],
     environment: "node",
+    coverage: {
+      provider: "v8",
+      reporter: ["text", "html"],
+      include: [
+        "src/domain/mapping.ts",
+        "src/domain/grading.ts",
+        "src/domain/schemas.ts",
+        "src/lib/api.ts",
+        "src/app/api/**/*.ts",
+      ],
+    },
   },
 });
