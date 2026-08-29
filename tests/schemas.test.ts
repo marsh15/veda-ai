@@ -45,13 +45,13 @@ describe("assessment contracts", () => {
       pageCount: 2,
       sourceWidth: 1600,
       sourceHeight: 2200,
-      pageHash: "a".repeat(64),
+      sha256: "a".repeat(64),
       questionIndex: [{ id: sampleQuestions[0].id, printedLabel: sampleQuestions[0].printedLabel }],
     };
 
     expect(AnalyzePageRequestSchema.parse(request)).toEqual(request);
     expect(() => AnalyzePageRequestSchema.parse({ ...request, pageIndex: 2 })).toThrow("pageIndex must be lower than pageCount");
-    expect(() => AnalyzePageRequestSchema.parse({ ...request, pageHash: "not-a-hash" })).toThrow("pageHash must be a SHA-256 hash");
+    expect(() => AnalyzePageRequestSchema.parse({ ...request, sha256: "not-a-hash" })).toThrow("sha256 must be a SHA-256 hash");
   });
 
   it("does not permit a numeric grade above the question maximum", () => {

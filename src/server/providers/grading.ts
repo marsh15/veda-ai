@@ -6,7 +6,7 @@ import type { Grade, GradeRequest, GradeSummary } from "@/domain/schemas";
 import { generateGeminiJson } from "@/server/providers/gemini";
 
 const GradeItemSchema = z.object({
-  questionId: z.string().uuid(),
+  questionId: z.uuid(),
   status: z.enum(["graded", "unanswered", "unavailable"]),
   score: z.number().min(0).nullable(),
   verdict: z.enum(["correct", "partial", "incorrect", "not-gradable"]),

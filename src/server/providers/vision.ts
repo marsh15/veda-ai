@@ -63,9 +63,9 @@ export async function detectDocumentText(image: Uint8Array): Promise<OcrLine[]> 
   const payload = await retryProvider(async () => {
     let response: Response;
     try {
-      response = await fetch(`https://vision.googleapis.com/v1/images:annotate?key=${encodeURIComponent(apiKey)}`, {
+      response = await fetch("https://vision.googleapis.com/v1/images:annotate", {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "x-goog-api-key": apiKey },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(25_000),
       });

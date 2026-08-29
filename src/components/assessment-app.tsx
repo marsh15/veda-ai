@@ -1,12 +1,13 @@
 "use client";
 
-import { useMemo, useReducer, useRef, useState, useTransition } from "react";
+import { useReducer, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 
 import { SAMPLE_ANSWER_PAGE_COUNT, sampleAnswerCandidates, sampleQuestions } from "@/domain/fixtures";
 import { estimateGrades } from "@/domain/grading";
 import { assignAnswerMapping, clearAnswerMapping, mapAnswers } from "@/domain/mapping";
-import type { AnswerCandidate, AnswerMapping, NormalizedRegion, Question } from "@/domain/schemas";
+import { mapWithConcurrency, prepareDocument, revokePreparedPageUrls, validateDocumentFiles, type PreparedPage } from "@/lib/document-prep";
+import type { AnswerCandidate, AnswerMapping, AnalyzePageResult, GradeSummary, MappingResult, NormalizedRegion, Question } from "@/domain/schemas";
 
 type DocumentKind = "questions" | "answers";
 type Phase = "idle" | "preprocessing" | "extracting_questions" | "extracting_answers" | "mapping" | "grading" | "complete" | "error";
@@ -31,16 +32,49 @@ function sessionReducer(state: SessionState, action: SessionAction): SessionStat
   return initialSession;
 }
 
-const ACCEPTED_TYPES = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]);
 const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
+
+type PageOutcome = { result: AnalyzePageResult | null; warning: string | null };
+
+function fixtureGrades(mappings: AnswerMapping[]) {
+  return estimateGrades({ questions: sampleQuestions, answerCandidates: sampleAnswerCandidates, mappings });
+}
+
+async function postJson<T>(path: string, body: unknown): Promise<T> {
+  const response = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), cache: "no-store" });
+  const payload: unknown = await response.json();
+  if (!response.ok) {
+    const message = typeof payload === "object" && payload !== null && "message" in payload ? String(payload.message) : "The assessment service rejected this request.";
+    throw new Error(message);
+  }
+  return payload as T;
+}
+
+async function analyzePreparedPage(page: PreparedPage, kind: DocumentKind, questionIndex?: Array<{ id: string; printedLabel: string }>): Promise<AnalyzePageResult> {
+  const body = new FormData();
+  body.set("image", page.file);
+  body.set("kind", kind);
+  body.set("pageIndex", String(page.pageIndex));
+  body.set("pageCount", String(page.pageCount));
+  body.set("sourceWidth", String(page.width));
+  body.set("sourceHeight", String(page.height));
+  body.set("sha256", page.sha256);
+  if (questionIndex?.length) body.set("questionIndex", JSON.stringify(questionIndex));
+  const response = await fetch("/api/analyze-page", { method: "POST", body, cache: "no-store" });
+  const payload: unknown = await response.json();
+  if (!response.ok) {
+    const message = typeof payload === "object" && payload !== null && "message" in payload ? String(payload.message) : `Page ${page.pageIndex + 1} could not be analyzed.`;
+    throw new Error(message);
+  }
+  return payload as AnalyzePageResult;
+}
 
 function validateFiles(files: File[]): string | null {
   if (files.length === 0) return "Choose a PDF or one or more ordered images.";
   if (files.length > 20) return "A logical document may contain at most 20 pages.";
   const total = files.reduce((sum, file) => sum + file.size, 0);
   if (total > MAX_DOCUMENT_BYTES) return "Each logical document must be 10 MB or smaller.";
-  const invalid = files.find((file) => !ACCEPTED_TYPES.has(file.type));
-  return invalid ? `${invalid.name} is not a supported PDF, JPEG, PNG, or WebP file.` : null;
+  return null;
 }
 
 function fileSummary(files: File[]) {
@@ -59,8 +93,14 @@ export function AssessmentApp() {
   const [session, dispatch] = useReducer(sessionReducer, initialSession);
   const [uploads, setUploads] = useState<Record<DocumentKind, File[]>>({ questions: [], answers: [] });
   const [uploadError, setUploadError] = useState<Record<DocumentKind, string | null>>({ questions: null, answers: null });
+  const [preparedPages, setPreparedPages] = useState<Record<DocumentKind, PreparedPage[]>>({ questions: [], answers: [] });
+  const [questions, setQuestions] = useState<Question[]>(sampleQuestions);
+  const [answerCandidates, setAnswerCandidates] = useState<AnswerCandidate[]>(sampleAnswerCandidates);
   const [activeQuestionId, setActiveQuestionId] = useState(sampleQuestions[0].id);
   const [mappings, setMappings] = useState<AnswerMapping[]>(() => mapAnswers(sampleQuestions, sampleAnswerCandidates).mappings);
+  const [gradeSummary, setGradeSummary] = useState<GradeSummary>(() => fixtureGrades(mapAnswers(sampleQuestions, sampleAnswerCandidates).mappings));
+  const [workflowWarnings, setWorkflowWarnings] = useState<string[]>([]);
+  const [isUploading, setIsUploading] = useState(false);
   const [pageIndex, setPageIndex] = useState(0);
   const [zoom, setZoom] = useState(100);
   const [tab, setTab] = useState<Tab>("questions");
@@ -69,25 +109,46 @@ export function AssessmentApp() {
   const questionInput = useRef<HTMLInputElement>(null);
   const answerInput = useRef<HTMLInputElement>(null);
 
-  const activeQuestion = sampleQuestions.find((question) => question.id === activeQuestionId) ?? sampleQuestions[0];
+  const activeQuestion = questions.find((question) => question.id === activeQuestionId) ?? questions[0];
+  if (!activeQuestion) throw new Error("An assessment needs at least one extracted question.");
   const activeMapping = mappings.find((mapping) => mapping.questionId === activeQuestion.id) ?? clearAnswerMapping(activeQuestion.id);
-  const activeAnswers = sampleAnswerCandidates.filter((candidate) => activeMapping.answerCandidateIds.includes(candidate.id));
+  const activeAnswers = answerCandidates.filter((candidate) => activeMapping.answerCandidateIds.includes(candidate.id));
   const activeRegions = activeAnswers.flatMap((candidate) => candidate.regions);
-  const unmatchedAnswers = sampleAnswerCandidates.filter((candidate) => !mappings.some((mapping) => mapping.answerCandidateIds.includes(candidate.id)));
-  const gradeSummary = useMemo(() => estimateGrades({ questions: sampleQuestions, answerCandidates: sampleAnswerCandidates, mappings }), [mappings]);
+  const unmatchedAnswers = answerCandidates.filter((candidate) => !mappings.some((mapping) => mapping.answerCandidateIds.includes(candidate.id)));
   const isReady = uploads.questions.length > 0 && uploads.answers.length > 0;
+  const answerPageCount = session.isSample ? SAMPLE_ANSWER_PAGE_COUNT : Math.max(1, preparedPages.answers.length);
+  const currentAnswerPage = preparedPages.answers[pageIndex];
 
   function selectQuestion(question: Question) {
     setActiveQuestionId(question.id);
     setRegionCursor(0);
     const mapping = mappings.find((item) => item.questionId === question.id);
-    const region = mapping ? sampleAnswerCandidates.find((answer) => mapping.answerCandidateIds.includes(answer.id))?.regions[0] : undefined;
+    const region = mapping ? answerCandidates.find((answer) => mapping.answerCandidateIds.includes(answer.id))?.regions[0] : undefined;
     if (region) setPageIndex(region.pageIndex);
     if (window.matchMedia("(max-width: 720px)").matches) setTab("answers");
   }
 
-  function chooseFiles(kind: DocumentKind, files: File[]) {
-    const error = validateFiles(files);
+  function resetSession() {
+    revokePreparedPageUrls(preparedPages.questions);
+    revokePreparedPageUrls(preparedPages.answers);
+    setPreparedPages({ questions: [], answers: [] });
+    setUploads({ questions: [], answers: [] });
+    setUploadError({ questions: null, answers: null });
+    setWorkflowWarnings([]);
+    dispatch({ type: "RESET" });
+  }
+
+  async function chooseFiles(kind: DocumentKind, files: File[]) {
+    const basicError = validateFiles(files);
+    let error = basicError;
+    if (!error) {
+      try {
+        const validation = await validateDocumentFiles(files, { maxSourceFileBytes: MAX_DOCUMENT_BYTES, maxPages: 20 });
+        error = validation.issues.map((issue) => issue.message).join(" ") || null;
+      } catch (reason) {
+        error = reason instanceof Error ? reason.message : "The selected files could not be validated.";
+      }
+    }
     setUploadError((current) => ({ ...current, [kind]: error }));
     if (!error) setUploads((current) => ({ ...current, [kind]: files }));
   }
@@ -96,7 +157,11 @@ export function AssessmentApp() {
     dispatch({ type: "START", sample: true });
     startTransition(() => {
       dispatch({ type: "PROGRESS", phase: "extracting_questions" });
+      setQuestions(sampleQuestions);
+      setAnswerCandidates(sampleAnswerCandidates);
       setMappings(mapAnswers(sampleQuestions, sampleAnswerCandidates).mappings);
+      setGradeSummary(fixtureGrades(mapAnswers(sampleQuestions, sampleAnswerCandidates).mappings));
+      setWorkflowWarnings([]);
       dispatch({ type: "PROGRESS", phase: "mapping" });
       dispatch({ type: "DONE" });
     });
@@ -105,16 +170,54 @@ export function AssessmentApp() {
   async function startUploadWorkflow() {
     if (!isReady) return;
     dispatch({ type: "START", sample: false });
+    setIsUploading(true);
     try {
-      const health = await fetch("/api/health", { cache: "no-store" }).then((response) => response.json() as Promise<{ providers: { visionConfigured: boolean; geminiConfigured: boolean } }>);
-      if (!health.providers.visionConfigured || !health.providers.geminiConfigured) {
-        dispatch({ type: "ERROR", notice: "Live extraction is not configured in this environment. Use the clearly labelled sample, or add the server-only Vision and Gemini credentials." });
-        return;
-      }
-      dispatch({ type: "ERROR", notice: "Live document preparation is intentionally disabled until the provider adapter has been privacy-reviewed for this deployment." });
-    } catch {
-      dispatch({ type: "ERROR", notice: "Could not verify the live-extraction service. Your selected documents remain only in this browser." });
+      const [questionPages, answerPages] = await Promise.all([prepareDocument(uploads.questions), prepareDocument(uploads.answers)]);
+      revokePreparedPageUrls(preparedPages.questions);
+      revokePreparedPageUrls(preparedPages.answers);
+      setPreparedPages({ questions: questionPages, answers: answerPages });
+      dispatch({ type: "PROGRESS", phase: "extracting_questions" });
+      const questionOutcomes = await mapWithConcurrency(questionPages, async (page): Promise<PageOutcome> => {
+        try { return { result: await analyzePreparedPage(page, "questions"), warning: null }; }
+        catch (error) { return { result: null, warning: `Question page ${page.pageIndex + 1}: ${error instanceof Error ? error.message : "analysis failed"}` }; }
+      });
+      const extractedQuestions = questionOutcomes.flatMap((outcome) => outcome.result?.questions ?? []).map((question, ordinal) => ({ ...question, ordinal: ordinal + 1 }));
+      if (extractedQuestions.length === 0) throw new Error("No questions could be extracted. Check the page quality and provider configuration, then retry.");
+      dispatch({ type: "PROGRESS", phase: "extracting_answers" });
+      const questionIndex = extractedQuestions.map(({ id, printedLabel }) => ({ id, printedLabel }));
+      const answerOutcomes = await mapWithConcurrency(answerPages, async (page): Promise<PageOutcome> => {
+        try { return { result: await analyzePreparedPage(page, "answers", questionIndex), warning: null }; }
+        catch (error) { return { result: null, warning: `Answer page ${page.pageIndex + 1}: ${error instanceof Error ? error.message : "analysis failed"}` }; }
+      });
+      const extractedAnswers = answerOutcomes.flatMap((outcome) => outcome.result?.answerCandidates ?? []);
+      const warnings = [...questionOutcomes, ...answerOutcomes].flatMap((outcome) => outcome.warning ? [outcome.warning] : outcome.result?.warnings ?? []);
+      dispatch({ type: "PROGRESS", phase: "mapping" });
+      const mapped = await postJson<MappingResult>("/api/map", { questions: extractedQuestions, answerCandidates: extractedAnswers });
+      setQuestions(extractedQuestions);
+      setAnswerCandidates(extractedAnswers);
+      setMappings(mapped.mappings);
+      setActiveQuestionId(extractedQuestions[0].id);
+      setPageIndex(0);
+      setWorkflowWarnings(warnings);
+      dispatch({ type: "PROGRESS", phase: "grading" });
+      const grades = await postJson<GradeSummary>("/api/grade", { questions: extractedQuestions, answerCandidates: extractedAnswers, mappings: mapped.mappings });
+      setGradeSummary(grades);
+      dispatch({ type: "DONE" });
+    } catch (error) {
+      dispatch({ type: "ERROR", notice: error instanceof Error ? error.message : "The assessment could not be processed. Your original files remain in this browser." });
+    } finally {
+      setIsUploading(false);
     }
+  }
+
+  function moveUploadFile(kind: DocumentKind, index: number, direction: -1 | 1) {
+    setUploads((current) => {
+      const next = [...current[kind]];
+      const destination = index + direction;
+      if (destination < 0 || destination >= next.length) return current;
+      [next[index], next[destination]] = [next[destination], next[index]];
+      return { ...current, [kind]: next };
+    });
   }
 
   function updateMapping(candidate: AnswerCandidate | null) {
@@ -139,11 +242,11 @@ export function AssessmentApp() {
         <p className="lede">Upload the question paper and one handwritten answer document. VedaAI keeps the originals in this browser session and highlights its answer matches on the source page.</p>
         <div className="privacy-note"><span aria-hidden="true">⌁</span> Files stay in browser memory. Refreshing this page clears the session.</div>
         <div className="upload-grid">
-          <UploadCard kind="questions" title="Question paper" subtitle="The printed paper students answered" files={uploads.questions} error={uploadError.questions} inputRef={questionInput} onFiles={chooseFiles} onClear={() => setUploads((current) => ({ ...current, questions: [] }))} />
-          <UploadCard kind="answers" title="Student answer document" subtitle="One PDF or an ordered image group" files={uploads.answers} error={uploadError.answers} inputRef={answerInput} onFiles={chooseFiles} onClear={() => setUploads((current) => ({ ...current, answers: [] }))} />
+          <UploadCard kind="questions" title="Question paper" subtitle="The printed paper students answered" files={uploads.questions} error={uploadError.questions} inputRef={questionInput} onFiles={chooseFiles} onMoveFile={moveUploadFile} onClear={() => setUploads((current) => ({ ...current, questions: [] }))} />
+          <UploadCard kind="answers" title="Student answer document" subtitle="One PDF or an ordered image group" files={uploads.answers} error={uploadError.answers} inputRef={answerInput} onFiles={chooseFiles} onMoveFile={moveUploadFile} onClear={() => setUploads((current) => ({ ...current, answers: [] }))} />
         </div>
         <div className="upload-actions">
-          <button className="button button-primary" disabled={!isReady || isPending} onClick={startUploadWorkflow}>{isPending ? "Preparing…" : "Prepare & map documents"}</button>
+          <button className="button button-primary" disabled={!isReady || isPending || isUploading} onClick={startUploadWorkflow}>{isPending || isUploading ? "Preparing…" : "Prepare & map documents"}</button>
           <button className="button button-secondary" onClick={startSample}>Explore precomputed sample <span aria-hidden="true">→</span></button>
         </div>
         <p className="helper">The sample is local, precomputed assessment data; it makes no AI request. Real extraction requires the server-only provider configuration described in the README.</p>
@@ -162,24 +265,24 @@ export function AssessmentApp() {
   const currentGrade = gradeSummary.grades.find((grade) => grade.questionId === activeQuestion.id);
   return <main className="workspace-shell">
     <Topbar compact />
-    <aside className="rail" aria-label="Workspace navigation"><div className="rail-brand">V</div><button aria-label="Mapping workspace" className="rail-button rail-active">⌘</button><button aria-label="Upload another assessment" className="rail-button" onClick={() => dispatch({ type: "RESET" })}>＋</button></aside>
-    <header className="workspace-header"><div><span className="sample-badge">{session.isSample ? "Precomputed sample" : "Local document preview"}</span><h1>Physics · Term assessment</h1></div><div className="header-metrics"><span>{mappings.filter((mapping) => mapping.status === "answered").length}/{sampleQuestions.length} mapped</span><button className="quiet-button" onClick={() => dispatch({ type: "RESET" })}>New assessment</button></div></header>
+    <aside className="rail" aria-label="Workspace navigation"><div className="rail-brand">V</div><button aria-label="Mapping workspace" className="rail-button rail-active">⌘</button><button aria-label="Upload another assessment" className="rail-button" onClick={resetSession}>＋</button></aside>
+    <header className="workspace-header"><div><span className="sample-badge">{session.isSample ? "Precomputed sample" : "Live document analysis"}</span><h1>{session.isSample ? "Physics · Term assessment" : "Uploaded assessment"}</h1></div><div className="header-metrics"><span>{mappings.filter((mapping) => mapping.status === "answered").length}/{questions.length} mapped</span><button className="quiet-button" onClick={resetSession}>New assessment</button></div></header>
     <div className="mobile-tabs" role="tablist" aria-label="Mapping panes"><button role="tab" aria-selected={tab === "questions"} onClick={() => setTab("questions")}>Questions</button><button role="tab" aria-selected={tab === "answers"} onClick={() => setTab("answers")}>Answer sheet</button></div>
     <section className="workspace">
-      <QuestionPane questions={sampleQuestions} mappings={mappings} unmatched={unmatchedAnswers} activeId={activeQuestion.id} onSelect={selectQuestion} visible={tab === "questions"} />
+      <QuestionPane questions={questions} mappings={mappings} unmatched={unmatchedAnswers} activeId={activeQuestion.id} onSelect={selectQuestion} visible={tab === "questions"} />
       <section className={`viewer-pane ${tab === "answers" ? "mobile-visible" : ""}`} aria-label="Answer page viewer">
-        <div className="viewer-toolbar"><div><strong>Answer sheet</strong><span>Page {pageIndex + 1} of {SAMPLE_ANSWER_PAGE_COUNT}</span></div><div className="toolbar-controls"><button onClick={() => setPageIndex((pageIndex + SAMPLE_ANSWER_PAGE_COUNT - 1) % SAMPLE_ANSWER_PAGE_COUNT)} aria-label="Previous page">←</button><button onClick={() => setPageIndex((pageIndex + 1) % SAMPLE_ANSWER_PAGE_COUNT)} aria-label="Next page">→</button><button onClick={() => setZoom((value) => Math.max(80, value - 10))} aria-label="Zoom out">−</button><span>{zoom}%</span><button onClick={() => setZoom((value) => Math.min(125, value + 10))} aria-label="Zoom in">＋</button></div></div>
-        <div className="paper-stage"><AnswerPaper pageIndex={pageIndex} regions={activeRegions} zoom={zoom} /></div>
+        <div className="viewer-toolbar"><div><strong>Answer sheet</strong><span>Page {pageIndex + 1} of {answerPageCount}</span></div><div className="toolbar-controls"><button onClick={() => setPageIndex((pageIndex + answerPageCount - 1) % answerPageCount)} aria-label="Previous page">←</button><button onClick={() => setPageIndex((pageIndex + 1) % answerPageCount)} aria-label="Next page">→</button><button onClick={() => setZoom((value) => Math.max(80, value - 10))} aria-label="Zoom out">−</button><span>{zoom}%</span><button onClick={() => setZoom((value) => Math.min(125, value + 10))} aria-label="Zoom in">＋</button></div></div>
+        <div className="paper-stage">{session.isSample ? <AnswerPaper pageIndex={pageIndex} regions={activeRegions} zoom={zoom} /> : currentAnswerPage ? <PreparedAnswerPage page={currentAnswerPage} regions={activeRegions} zoom={zoom} /> : <p className="viewer-empty">No answer-page preview is available.</p>}</div>
         <div className="region-bar"><button onClick={() => moveRegion(-1)} disabled={activeRegions.length < 2}>← Previous region</button><span>{activeRegions.length ? `Region ${regionCursor + 1} of ${activeRegions.length}` : "No answer region"}</span><button onClick={() => moveRegion(1)} disabled={activeRegions.length < 2}>Next region →</button></div>
       </section>
-      <aside className="detail-pane" aria-label="Selected question details"><div className="detail-kicker"><span>{activeQuestion.printedLabel}</span><StatusBadge mapping={activeMapping} /></div><h2>{activeQuestion.text}</h2><p className="question-stem">{activeQuestion.sharedStem}</p><div className="grade-card"><span>AI-estimated feedback</span><strong>{currentGrade?.score ?? "—"}{currentGrade?.maxScore ? ` / ${currentGrade.maxScore}` : ""}</strong><p>{currentGrade?.feedback}</p></div><div className="mapping-card"><div><strong>Mapped answer</strong><span>{activeAnswers.length ? activeAnswers.map((answer) => answer.printedLabel).join(", ") : "No answer selected"}</span></div><select aria-label="Assign an extracted answer" value={activeAnswers[0]?.id ?? ""} onChange={(event) => updateMapping(sampleAnswerCandidates.find((answer) => answer.id === event.target.value) ?? null)}><option value="">Mark unanswered</option>{sampleAnswerCandidates.map((answer) => <option key={answer.id} value={answer.id}>{answer.printedLabel ?? "Unlabelled response"}</option>)}</select><button className="text-button" onClick={() => updateMapping(null)}>Clear mapping</button></div><div className="review-notice"><strong>Review before use</strong><p>Feedback is provisional because no answer key or rubric was supplied.</p></div><button className="return-button" onClick={() => setTab("questions")}>← Return to questions</button></aside>
+      <aside className="detail-pane" aria-label="Selected question details"><div className="detail-kicker"><span>{activeQuestion.printedLabel}</span><StatusBadge mapping={activeMapping} /></div><h2>{activeQuestion.text}</h2><p className="question-stem">{activeQuestion.sharedStem}</p><div className="grade-card"><span>AI-estimated feedback</span><strong>{currentGrade?.score ?? "—"}{currentGrade?.maxScore ? ` / ${currentGrade.maxScore}` : ""}</strong><p>{currentGrade?.feedback}</p></div><div className="mapping-card"><div><strong>Mapped answer</strong><span>{activeAnswers.length ? activeAnswers.map((answer) => answer.printedLabel).join(", ") : "No answer selected"}</span></div><select aria-label="Assign an extracted answer" value={activeAnswers[0]?.id ?? ""} onChange={(event) => updateMapping(answerCandidates.find((answer) => answer.id === event.target.value) ?? null)}><option value="">Mark unanswered</option>{answerCandidates.map((answer) => <option key={answer.id} value={answer.id}>{answer.printedLabel ?? "Unlabelled response"}</option>)}</select><button className="text-button" onClick={() => updateMapping(null)}>Clear mapping</button></div>{workflowWarnings.length > 0 && <div className="review-notice"><strong>Page review needed</strong><p>{workflowWarnings[0]}{workflowWarnings.length > 1 ? ` +${workflowWarnings.length - 1} more` : ""}</p></div>}<div className="review-notice"><strong>Review before use</strong><p>Feedback is provisional because no answer key or rubric was supplied.</p></div><button className="return-button" onClick={() => setTab("questions")}>← Return to questions</button></aside>
     </section>
   </main>;
 }
 
-function UploadCard({ kind, title, subtitle, files, error, inputRef, onFiles, onClear }: { kind: DocumentKind; title: string; subtitle: string; files: File[]; error: string | null; inputRef: React.RefObject<HTMLInputElement | null>; onFiles: (kind: DocumentKind, files: File[]) => void; onClear: () => void }) {
+function UploadCard({ kind, title, subtitle, files, error, inputRef, onFiles, onMoveFile, onClear }: { kind: DocumentKind; title: string; subtitle: string; files: File[]; error: string | null; inputRef: React.RefObject<HTMLInputElement | null>; onFiles: (kind: DocumentKind, files: File[]) => void | Promise<void>; onMoveFile: (kind: DocumentKind, index: number, direction: -1 | 1) => void; onClear: () => void }) {
   const onDrop = (event: React.DragEvent<HTMLDivElement>) => { event.preventDefault(); onFiles(kind, Array.from(event.dataTransfer.files)); };
-  return <div className={`upload-card ${files.length ? "is-filled" : ""}`} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}><input ref={inputRef} className="sr-only" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" multiple onChange={(event) => onFiles(kind, Array.from(event.target.files ?? []))} /><div className="upload-icon" aria-hidden="true">{kind === "questions" ? "▤" : "✎"}</div><h2>{title}</h2><p>{subtitle}</p>{files.length ? <div className="file-pill"><span>{fileSummary(files)}</span><button onClick={onClear} aria-label={`Remove ${title}`}>×</button></div> : <button className="drop-target" onClick={() => inputRef.current?.click()}>Drop files here <span>or browse</span></button>}<small>PDF, JPEG, PNG, WebP · max 10 MB · 20 pages</small>{error && <p className="form-error" role="alert">{error}</p>}</div>;
+  return <div className={`upload-card ${files.length ? "is-filled" : ""}`} onDragOver={(event) => event.preventDefault()} onDrop={onDrop}><input ref={inputRef} className="sr-only" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" multiple onChange={(event) => onFiles(kind, Array.from(event.target.files ?? []))} /><div className="upload-icon" aria-hidden="true">{kind === "questions" ? "▤" : "✎"}</div><h2>{title}</h2><p>{subtitle}</p>{files.length ? <><div className="file-pill"><span>{fileSummary(files)}</span><button onClick={onClear} aria-label={`Remove ${title}`}>×</button></div>{files.length > 1 && <ol className="file-order" aria-label={`${title} file order`}>{files.map((file, index) => <li key={`${file.name}-${index}`}><span>{index + 1}. {file.name}</span><button onClick={() => onMoveFile(kind, index, -1)} disabled={index === 0} aria-label={`Move ${file.name} earlier`}>↑</button><button onClick={() => onMoveFile(kind, index, 1)} disabled={index === files.length - 1} aria-label={`Move ${file.name} later`}>↓</button></li>)}</ol>}</> : <button className="drop-target" onClick={() => inputRef.current?.click()}>Drop files here <span>or browse</span></button>}<small>PDF, JPEG, PNG, WebP · max 10 MB · 20 pages</small>{error && <p className="form-error" role="alert">{error}</p>}</div>;
 }
 
 function Topbar({ compact }: { compact: boolean }) { return <header className={`topbar ${compact ? "compact" : ""}`}><Link className="brand" href="/" aria-label="VedaAI home"><span>V</span> VedaAI</Link>{!compact && <nav><a href="#how-it-works">How it works</a><a href="#privacy">Privacy</a></nav>}<div className="topbar-right"><span className="top-status">Assessment review</span><span className="avatar" aria-label="Teacher account">SK</span></div></header>; }
@@ -190,3 +293,12 @@ function StatusBadge({ mapping }: { mapping: AnswerMapping }) { return <span cla
 
 function AnswerPaper({ pageIndex, regions, zoom }: { pageIndex: number; regions: NormalizedRegion[]; zoom: number }) { const lines = pageIndex === 0 ? ["11(b)  A closed circuit allows current to flow", "so the bulb receives energy and glows.", "1. Force is mass × acceleration.", "11(a) Using I = V / R, I get 2 A."] : pageIndex === 1 ? ["13.  [ray diagram]", "principal axis      focal point", "14. Water evaporates with heat, then", "condenses as clouds and falls as rain."] : ["14 continued", "Water collects and the cycle repeats.", "99. Additional working"];
   return <div className="paper" style={{ transform: `scale(${zoom / 100})` }}><div className="paper-header"><span>Student answer booklet</span><span>Page {pageIndex + 1}</span></div><div className="paper-rule" />{lines.map((line, index) => <p key={`${line}-${index}`} className={`handwriting handwriting-${index}`}>{line}</p>)}{pageIndex === 1 && <div className="diagram" aria-label="Hand-drawn ray diagram"><i /><b /><em /></div>}{regions.filter((region) => region.pageIndex === pageIndex).map((region, index) => <div key={`${region.pageIndex}-${index}`} className="answer-overlay" style={{ left: `${region.rect.x * 100}%`, top: `${region.rect.y * 100}%`, width: `${region.rect.width * 100}%`, height: `${region.rect.height * 100}%` }}><span>Mapped answer</span></div>)}</div>; }
+
+/* Object URLs are session-local browser memory, so next/image cannot optimize them. */
+function PreparedAnswerPage({ page, regions, zoom }: { page: PreparedPage; regions: NormalizedRegion[]; zoom: number }) {
+  return <div className="prepared-paper" style={{ transform: `scale(${zoom / 100})` }}>
+    {/* eslint-disable-next-line @next/next/no-img-element -- blob URLs are session-local and cannot use Next image optimization. */}
+    <img className="prepared-page-image" src={page.previewUrl} alt={`Prepared answer document page ${page.pageIndex + 1}`} />
+    {regions.filter((region) => region.pageIndex === page.pageIndex).map((region, index) => <div key={`${region.pageIndex}-${index}`} className="answer-overlay" style={{ left: `${region.rect.x * 100}%`, top: `${region.rect.y * 100}%`, width: `${region.rect.width * 100}%`, height: `${region.rect.height * 100}%` }}><span>Mapped answer</span></div>)}
+  </div>;
+}

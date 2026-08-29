@@ -11,16 +11,26 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_MULTIPART_BYTES = 5 * 1024 * 1024;
 const imageTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+
+function startsWith(bytes: Uint8Array, prefix: readonly number[]) {
+  if (bytes.length < prefix.length) return false;
+  for (let index = 0; index < prefix.length; index += 1) if (bytes[index] !== prefix[index]) return false;
+  return true;
+}
 
 function hasExpectedSignature(bytes: Uint8Array, mimeType: string) {
   if (mimeType === "image/jpeg") return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
-  if (mimeType === "image/png") return bytes.length >= 8 && bytes.slice(0, 8).every((byte, index) => byte === [137, 80, 78, 71, 13, 10, 26, 10][index]);
+  if (mimeType === "image/png") return startsWith(bytes, PNG_SIGNATURE);
   return mimeType === "image/webp" && bytes.length >= 12 && new TextDecoder().decode(bytes.slice(0, 4)) === "RIFF" && new TextDecoder().decode(bytes.slice(8, 12)) === "WEBP";
 }
 
 async function parseMultipartRequest(request: Request) {
   if (!request.headers.get("content-type")?.toLowerCase().includes("multipart/form-data")) return { error: jsonError("validation", "MULTIPART_REQUIRED", "Send the prepared page as multipart form data.") } as const;
+  const contentLength = Number(request.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > MAX_MULTIPART_BYTES) return { error: jsonError("validation", "REQUEST_TOO_LARGE", "The prepared page request is too large.") } as const;
   let form: FormData;
   try { form = await request.formData(); } catch { return { error: jsonError("validation", "INVALID_MULTIPART", "The prepared page could not be read.") } as const; }
   const image = form.get("image");

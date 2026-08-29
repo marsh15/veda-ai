@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import { POST as analyzePage } from "@/app/api/analyze-page/route";
@@ -14,6 +15,19 @@ const jsonRequest = (body: unknown) => new Request("http://localhost/api/test", 
   headers: { "content-type": "application/json" },
   body: JSON.stringify(body),
 });
+
+function fixtureAnalyzeRequest(kind: "questions" | "answers", pageIndex: number, pageCount: number) {
+  const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  const form = new FormData();
+  form.set("image", new File([bytes], "page.jpg", { type: "image/jpeg" }));
+  form.set("kind", kind);
+  form.set("pageIndex", String(pageIndex));
+  form.set("pageCount", String(pageCount));
+  form.set("sourceWidth", "1600");
+  form.set("sourceHeight", "2200");
+  form.set("sha256", createHash("sha256").update(bytes).digest("hex"));
+  return new Request("http://localhost/api/analyze-page", { method: "POST", body: form });
+}
 
 describe("API request helpers", () => {
   it("returns a no-store, parseable error response for known error conditions", async () => {
@@ -45,6 +59,7 @@ describe("API request helpers", () => {
 
 describe("mock assessment route handlers", () => {
   it("reports provider configuration without exposing secrets", async () => {
+    vi.stubEnv("ANALYSIS_MODE", "fixture");
     vi.stubEnv("GOOGLE_CLOUD_VISION_API_KEY", "test-vision-key");
     vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
     vi.stubEnv("GEMINI_MODEL", "test-model");
@@ -54,7 +69,7 @@ describe("mock assessment route handlers", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     await expect(response.json()).resolves.toEqual({
       status: "ready",
-      mode: "mock",
+      mode: "fixture",
       providers: { visionConfigured: true, geminiConfigured: true, model: "test-model" },
     });
     vi.unstubAllEnvs();
@@ -76,17 +91,11 @@ describe("mock assessment route handlers", () => {
   });
 
   it("returns the requested mock page subset and rejects bad analysis input", async () => {
+    vi.stubEnv("ANALYSIS_MODE", "fixture");
     const invalid = (await analyzePage(jsonRequest({ kind: "answers" })))!;
     expect(invalid.status).toBe(400);
 
-    const response = (await analyzePage(jsonRequest({
-      kind: "answers",
-      pageIndex: 2,
-      pageCount: 3,
-      sourceWidth: 1600,
-      sourceHeight: 2200,
-      pageHash: "a".repeat(64),
-    })))!;
+    const response = (await analyzePage(fixtureAnalyzeRequest("answers", 2, 3)))!;
 
     await expect(response.json()).resolves.toMatchObject({
       kind: "answers",
@@ -95,6 +104,7 @@ describe("mock assessment route handlers", () => {
       answerCandidates: [expect.objectContaining({ id: sampleAnswerCandidates[5].id }), expect.objectContaining({ id: sampleAnswerCandidates[6].id })],
       mocked: true,
     });
+    vi.unstubAllEnvs();
   });
 
   it("rejects grades mapped to another assessment question", async () => {

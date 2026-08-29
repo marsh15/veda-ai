@@ -4,7 +4,7 @@ VedaAI is a privacy-minded Next.js workspace for reviewing handwritten assessmen
 
 ## What works today
 
-- Upload validation for one question document and one answer document (PDF, JPEG, PNG, WebP; 10 MB / 20-page logical-document limits).
+- Browser-only preparation for PDFs and image groups: magic-byte validation, JPEG orientation correction, PDF.js rasterization, compression below 3.5 MB, SHA-256, concurrency-two processing, ordered image controls, and object-URL cleanup.
 - Fixture-backed extraction results containing printed subparts, out-of-order labels, an unanswered question, an unmatched response, a diagram, and an answer that continues onto another page.
 - Explicit-label-first mapping, continuation handling, visible unmatched/unanswered states, manual reassignment and clearing.
 - Normalized `[0,1]` source-page regions rendered as responsive overlays, with 80–125% zoom and next/previous region navigation.
@@ -30,7 +30,7 @@ pnpm build
 
 ## Architecture
 
-Files stay in browser memory. The interactive app deliberately never posts originals to its route handlers. Page-level OCR and AI adapters are isolated behind the typed `POST /api/analyze-page` boundary, where production code should send compressed, individually validated page payloads and parse every provider response with the schemas in `src/domain/schemas.ts`.
+Original documents stay in browser memory. The interactive app prepares compressed, individually validated page images client-side and posts those pages—not the original files—to the typed `POST /api/analyze-page` boundary. Every provider response is parsed with schemas in `src/domain/schemas.ts`.
 
 The repository currently ships a deterministic mock adapter to make the sample testable without credentials. It is intentionally labelled in the UI and API; it is not presented as live OCR, Gemini extraction, or grading.
 
@@ -46,4 +46,4 @@ Live extraction uses Cloud Vision `DOCUMENT_TEXT_DETECTION`, then Gemini's Inter
 
 ## Privacy and limits
 
-This starter has no database, authentication, RAG, vector store, queue, or persistence. Refreshing clears the local session. The visible grade is explicitly “AI-estimated feedback” because no answer key or rubric is supplied. Live handwriting OCR and Gemini visual extraction are adapter integration work still required before a production deployment can process real documents.
+This application has no database, authentication, RAG, vector store, queue, or persistence. Refreshing clears the local session. The visible grade is explicitly “AI-estimated feedback” because no answer key or rubric is supplied. Before handling real student material, complete the external production checks in [SUBMISSION.md](SUBMISSION.md).

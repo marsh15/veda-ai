@@ -31,7 +31,7 @@ export const NormalizedRegionSchema = z
   .object({
     pageIndex: z.number().int().min(0),
     rect: NormalizedRectSchema,
-    polygon: z.array(NormalizedPointSchema).min(3).optional(),
+    polygon: z.array(NormalizedPointSchema).min(3).max(64).optional(),
     source: z.enum(["vision-lines", "gemini-visual", "geometric-fallback"]),
     confidence: ConfidenceSchema,
   })
@@ -39,41 +39,41 @@ export const NormalizedRegionSchema = z
 
 export const QuestionSchema = z
   .object({
-    id: z.string().uuid(),
+    id: z.uuid(),
     ordinal: z.number().int().positive(),
-    printedLabel: z.string().min(1),
+    printedLabel: z.string().min(1).max(120),
     number: z.string().min(1),
     part: z.string().min(1).nullable(),
     sharedStem: z.string().min(1).nullable(),
-    text: z.string().min(1),
-    effectiveText: z.string().min(1),
+    text: z.string().min(1).max(5000),
+    effectiveText: z.string().min(1).max(5000),
     maxMarks: z.number().positive().nullable(),
-    sourceRegions: z.array(NormalizedRegionSchema),
+    sourceRegions: z.array(NormalizedRegionSchema).max(50),
     confidence: ConfidenceSchema,
-    warnings: z.array(z.string()),
+    warnings: z.array(z.string().max(300)).max(20),
   })
   .strict();
 
 export const AnswerCandidateSchema = z
   .object({
-    id: z.string().uuid(),
-    printedLabel: z.string().min(1).nullable(),
-    normalizedLabel: z.string().min(1).nullable(),
-    transcription: z.string().min(1),
-    visualDescription: z.string().min(1).nullable(),
-    regions: z.array(NormalizedRegionSchema).min(1),
+    id: z.uuid(),
+    printedLabel: z.string().min(1).max(120).nullable(),
+    normalizedLabel: z.string().min(1).max(120).nullable(),
+    transcription: z.string().min(1).max(20000),
+    visualDescription: z.string().min(1).max(2000).nullable(),
+    regions: z.array(NormalizedRegionSchema).min(1).max(100),
     confidence: ConfidenceSchema,
   })
   .strict();
 
 export const AnswerMappingSchema = z
   .object({
-    questionId: z.string().uuid(),
-    answerCandidateIds: z.array(z.string().uuid()),
+    questionId: z.uuid(),
+    answerCandidateIds: z.array(z.uuid()),
     status: z.enum(["answered", "unanswered", "needs-review"]),
     basis: z.enum(["explicit-label", "semantic", "continuation", "user-confirmed", "none"]),
     confidence: ConfidenceSchema,
-    conflictReason: z.string().min(1).nullable(),
+    conflictReason: z.string().min(1).max(500).nullable(),
   })
   .strict()
   .superRefine((mapping, context) => {
@@ -87,7 +87,7 @@ export const AnswerMappingSchema = z
 
 export const GradeSchema = z
   .object({
-    questionId: z.string().uuid(),
+    questionId: z.uuid(),
     status: z.enum(["graded", "unanswered", "unavailable"]),
     score: z.number().min(0).nullable(),
     maxScore: z.number().positive().nullable(),
@@ -105,16 +105,16 @@ export const GradeSchema = z
 
 export const MappingRequestSchema = z
   .object({
-    questions: z.array(QuestionSchema).min(1),
-    answerCandidates: z.array(AnswerCandidateSchema),
+    questions: z.array(QuestionSchema).min(1).max(400),
+    answerCandidates: z.array(AnswerCandidateSchema).max(1000),
   })
   .strict();
 
 export const MappingResultSchema = z
   .object({
     mappings: z.array(AnswerMappingSchema),
-    unansweredQuestionIds: z.array(z.string().uuid()),
-    unmatchedCandidateIds: z.array(z.string().uuid()),
+    unansweredQuestionIds: z.array(z.uuid()),
+    unmatchedCandidateIds: z.array(z.uuid()),
     conflicts: z.array(z.string()),
     confidence: ConfidenceSchema,
   })
@@ -122,9 +122,9 @@ export const MappingResultSchema = z
 
 export const GradeRequestSchema = z
   .object({
-    questions: z.array(QuestionSchema).min(1),
-    answerCandidates: z.array(AnswerCandidateSchema),
-    mappings: z.array(AnswerMappingSchema),
+    questions: z.array(QuestionSchema).min(1).max(400),
+    answerCandidates: z.array(AnswerCandidateSchema).max(1000),
+    mappings: z.array(AnswerMappingSchema).max(400),
   })
   .strict();
 
@@ -147,7 +147,7 @@ export const AnalyzePageRequestSchema = z
     sourceHeight: z.number().int().positive(),
     sha256: z.string().regex(/^[a-f0-9]{64}$/i, "sha256 must be a SHA-256 hash"),
     /** A compact index of already-extracted questions, used while reading answer pages. */
-    questionIndex: z.array(z.object({ id: z.string().uuid(), printedLabel: z.string().min(1) }).strict()).max(400).optional(),
+    questionIndex: z.array(z.object({ id: z.uuid(), printedLabel: z.string().min(1) }).strict()).max(400).optional(),
   })
   .strict()
   .superRefine((input, context) => {
@@ -162,7 +162,7 @@ export const AnalyzePageResultSchema = z
     pageIndex: z.number().int().min(0),
     questions: z.array(QuestionSchema),
     answerCandidates: z.array(AnswerCandidateSchema),
-    warnings: z.array(z.string()),
+    warnings: z.array(z.string().max(500)).max(50),
     confidence: ConfidenceSchema,
     /** True only when ANALYSIS_MODE=fixture is explicitly selected. */
     mocked: z.boolean(),
@@ -171,7 +171,7 @@ export const AnalyzePageResultSchema = z
 
 export const ApiErrorSchema = z
   .object({
-    requestId: z.string().uuid(),
+    requestId: z.uuid(),
     stage: z.enum(["validation", "analysis", "mapping", "grading", "internal"]),
     code: z.string().min(1),
     message: z.string().min(1),
