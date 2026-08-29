@@ -1,14 +1,16 @@
 import { HealthResponseSchema } from "@/domain/schemas";
 import { noStoreHeaders } from "@/lib/api";
+import { getAnalysisMode, getGeminiModel, isGeminiConfigured, isVisionConfigured } from "@/server/providers/config";
 
 export async function GET() {
+  const mode = getAnalysisMode();
   const body = HealthResponseSchema.parse({
-    status: "ready",
-    mode: "mock",
+    status: mode === "unavailable" ? "unavailable" : "ready",
+    mode,
     providers: {
-      visionConfigured: Boolean(process.env.GOOGLE_CLOUD_VISION_API_KEY),
-      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
-      model: process.env.GEMINI_MODEL ?? "gemini-3.7-flash",
+      visionConfigured: isVisionConfigured(),
+      geminiConfigured: isGeminiConfigured(),
+      model: getGeminiModel(),
     },
   });
   return Response.json(body, { headers: noStoreHeaders });
