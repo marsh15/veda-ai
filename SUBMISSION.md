@@ -15,6 +15,7 @@
 5. Confirm the applicable school privacy, retention, consent, and data-processing requirements before sending student work to Google services.
 6. Push `main` to the assignment GitHub repository, import it into Vercel, add the secrets, and wait for the included CI workflow and deployment to pass.
 7. On the deployed URL, run the sample flow plus one authorized live assessment on desktop and mobile; attach screenshots and test results to the submission form.
+8. Before enabling live mode publicly, place the API behind authentication or short-lived signed session tokens, CDN/WAF rate limits, request-size limits, spend caps, and provider-failure alerts. The repository has no account database by design, so these controls belong to the hosting/security layer.
 
 ## Commands
 
