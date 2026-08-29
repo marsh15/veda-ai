@@ -40,6 +40,10 @@ The repository currently ships a deterministic mock adapter to make the sample t
 
 Set server-only `GEMINI_API_KEY`, `GEMINI_MODEL`, and a least-privilege Google Cloud Vision credential in the deployment environment. Do not use `NEXT_PUBLIC_` names, log documents/OCR text/prompts, or enable live provider tests in CI. Add API restrictions, billing alerts, request payload caps, and privacy review before handling real student material.
 
+`POST /api/analyze-page` accepts one prepared JPEG, PNG, or WebP page as multipart data. Required fields are `image`, `kind` (`questions` or `answers`), `pageIndex`, `pageCount`, `sourceWidth`, `sourceHeight`, and `sha256` (the lowercase SHA-256 of `image`); `questionIndex` is optional compact JSON of `{ id, printedLabel }` records for answer-page extraction. The route verifies the signature, size (4 MB), metadata, and hash before contacting a provider. It only returns fixture data when `ANALYSIS_MODE=fixture`; otherwise it is live only when both provider keys are configured, and reports a safe unavailable state when they are not.
+
+Live extraction uses Cloud Vision `DOCUMENT_TEXT_DETECTION`, then Gemini's Interactions API with JSON `response_format` and validates the model output with Zod. Gemini's official structured-output and image-input references are [structured outputs](https://ai.google.dev/gemini-api/docs/structured-output), [image understanding](https://ai.google.dev/gemini-api/docs/image-understanding), and [the Interactions API](https://ai.google.dev/api/interactions-api-v1). Provider response text, OCR text, images, prompts, and keys are not logged by the application.
+
 ## Privacy and limits
 
 This starter has no database, authentication, RAG, vector store, queue, or persistence. Refreshing clears the local session. The visible grade is explicitly “AI-estimated feedback” because no answer key or rubric is supplied. Live handwriting OCR and Gemini visual extraction are adapter integration work still required before a production deployment can process real documents.

@@ -145,8 +145,9 @@ export const AnalyzePageRequestSchema = z
     pageCount: z.number().int().positive().max(20),
     sourceWidth: z.number().int().positive(),
     sourceHeight: z.number().int().positive(),
-    pageHash: z.string().regex(/^[a-f0-9]{64}$/i, "pageHash must be a SHA-256 hash"),
-    questionIndex: z.array(z.object({ id: z.string().uuid(), printedLabel: z.string().min(1) }).strict()).optional(),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/i, "sha256 must be a SHA-256 hash"),
+    /** A compact index of already-extracted questions, used while reading answer pages. */
+    questionIndex: z.array(z.object({ id: z.string().uuid(), printedLabel: z.string().min(1) }).strict()).max(400).optional(),
   })
   .strict()
   .superRefine((input, context) => {
@@ -163,7 +164,8 @@ export const AnalyzePageResultSchema = z
     answerCandidates: z.array(AnswerCandidateSchema),
     warnings: z.array(z.string()),
     confidence: ConfidenceSchema,
-    mocked: z.literal(true),
+    /** True only when ANALYSIS_MODE=fixture is explicitly selected. */
+    mocked: z.boolean(),
   })
   .strict();
 
@@ -179,8 +181,8 @@ export const ApiErrorSchema = z
 
 export const HealthResponseSchema = z
   .object({
-    status: z.literal("ready"),
-    mode: z.literal("mock"),
+    status: z.enum(["ready", "unavailable"]),
+    mode: z.enum(["fixture", "live", "unavailable"]),
     providers: z
       .object({
         visionConfigured: z.boolean(),
@@ -192,6 +194,7 @@ export const HealthResponseSchema = z
   .strict();
 
 export type Confidence = z.infer<typeof ConfidenceSchema>;
+export type NormalizedRect = z.infer<typeof NormalizedRectSchema>;
 export type NormalizedRegion = z.infer<typeof NormalizedRegionSchema>;
 export type Question = z.infer<typeof QuestionSchema>;
 export type AnswerCandidate = z.infer<typeof AnswerCandidateSchema>;
