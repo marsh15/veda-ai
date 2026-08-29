@@ -7,7 +7,8 @@ export default defineConfig({
   use: { baseURL: "http://127.0.0.1:3000", trace: "retain-on-failure" },
   projects: [
     { name: "desktop", use: { ...devices["Desktop Chrome"] } },
-    { name: "mobile", use: { ...devices["iPhone 13"] } },
+    // Keep mobile coverage on Chromium because CI installs Chromium only.
+    { name: "mobile", use: { ...devices["Pixel 5"] } },
   ],
   webServer: { command: "pnpm dev", url: "http://127.0.0.1:3000", reuseExistingServer: !process.env.CI },
 });
