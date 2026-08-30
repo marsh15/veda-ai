@@ -98,7 +98,11 @@ async function requestOpenAiText<T>(input: OpenAiJsonInput<T>, prompt: string, i
     } catch {
       throw new ProviderError("OPENAI_NETWORK_FAILURE", true);
     }
-    if (!response.ok) throw new ProviderError("OPENAI_REQUEST_FAILED", isRetriableStatus(response.status));
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) throw new ProviderError("OPENAI_AUTH_FAILED", false);
+      if (response.status === 400) throw new ProviderError("OPENAI_REQUEST_INVALID", false);
+      throw new ProviderError("OPENAI_REQUEST_FAILED", isRetriableStatus(response.status));
+    }
     return outputText(await response.json().catch(() => undefined));
   });
 }
