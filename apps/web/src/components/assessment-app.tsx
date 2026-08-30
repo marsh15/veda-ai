@@ -220,7 +220,10 @@ export function AssessmentApp() {
       setPreparedPages({ questions: questionPages, answers: answerPages });
       dispatch({ type: "PROGRESS", phase: "extracting_questions" });
       const questionOutcomes = await mapWithConcurrency(questionPages, async (page): Promise<PageOutcome> => {
-        try { return { result: await analyzePreparedPage(page, "questions", undefined, controller.signal), warning: null }; }
+        try {
+          const result = await analyzePreparedPage(page, "questions", undefined, controller.signal);
+          return result.questions.length > 0 ? { result, warning: null } : { result, warning: `Question page ${page.pageIndex + 1}: OpenAI returned no visible questions after two extraction passes. Check that the page is a clear, upright scan and retry it.` };
+        }
         catch (error) { return { result: null, warning: `Question page ${page.pageIndex + 1}: ${error instanceof Error ? error.message : "analysis failed"}` }; }
       });
       ensureCurrentRun();

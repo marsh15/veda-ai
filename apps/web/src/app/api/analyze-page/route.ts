@@ -86,6 +86,13 @@ export async function POST(request: Request) {
     return Response.json(AnalyzePageResultSchema.parse(await analyzeLivePage(parsed.data, parsed.image)), { headers: noStoreHeaders });
   } catch (error) {
     const providerError = error instanceof ProviderError ? error : new ProviderError("ANALYSIS_FAILED", false);
-    return jsonError("analysis", providerError.code, providerError.retriable ? "The analysis provider is temporarily unavailable. Retry this page." : "The page could not be analyzed. Review the image and retry.", providerError.retriable, providerError.retriable ? 503 : 502);
+    const message = providerError.code === "OPENAI_AUTH_FAILED"
+      ? "OpenAI rejected the server credential. Check the API key and billing configuration."
+      : providerError.code === "OPENAI_REQUEST_INVALID"
+        ? "OpenAI rejected this page request. Check the configured model and retry."
+        : providerError.retriable
+          ? "OpenAI is temporarily unavailable or rate-limited. Retry this page."
+          : "The page could not be analyzed. Review the image and retry.";
+    return jsonError("analysis", providerError.code, message, providerError.retriable, providerError.retriable ? 503 : 502);
   }
 }
