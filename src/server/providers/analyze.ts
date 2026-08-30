@@ -42,9 +42,11 @@ const ANSWER_JSON_SCHEMA = {
 
 function clamp(value: number) { return Math.min(1, Math.max(0, value)); }
 
-function normalizeRect(rect: { x: number; y: number; width: number; height: number }, sourceWidth: number, sourceHeight: number): NormalizedRect | null {
-  const x = clamp(rect.x / sourceWidth); const y = clamp(rect.y / sourceHeight);
-  const right = clamp((rect.x + rect.width) / sourceWidth); const bottom = clamp((rect.y + rect.height) / sourceHeight);
+const REGION_PADDING_SOURCE_PIXELS = 12;
+
+function normalizeRect(rect: { x: number; y: number; width: number; height: number }, sourceWidth: number, sourceHeight: number, padding = REGION_PADDING_SOURCE_PIXELS): NormalizedRect | null {
+  const x = clamp((rect.x - padding) / sourceWidth); const y = clamp((rect.y - padding) / sourceHeight);
+  const right = clamp((rect.x + rect.width + padding) / sourceWidth); const bottom = clamp((rect.y + rect.height + padding) / sourceHeight);
   if (right <= x || bottom <= y) return null;
   return { x, y, width: right - x, height: bottom - y };
 }

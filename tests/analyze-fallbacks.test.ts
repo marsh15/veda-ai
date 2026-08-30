@@ -68,10 +68,10 @@ describe("live analysis fallbacks", () => {
     expect(result.questions).toHaveLength(1);
     expect(result.questions[0]).toMatchObject({ printedLabel: "Q1", sourceRegions: [{ source: "gemini-visual" }] });
     const rect = result.questions[0]?.sourceRegions[0]?.rect;
-    expect(rect?.x).toBeCloseTo(0.1);
-    expect(rect?.y).toBeCloseTo(0.18);
-    expect(rect?.width).toBeCloseTo(0.7);
-    expect(rect?.height).toBeCloseTo(0.12);
+    expect(rect?.x).toBeCloseTo(0.088);
+    expect(rect?.y).toBeCloseTo(0.168);
+    expect(rect?.width).toBeCloseTo(0.724);
+    expect(rect?.height).toBeCloseTo(0.144);
     expect(result.warnings.join(" ")).toContain("Gemini visual extraction");
   });
 
