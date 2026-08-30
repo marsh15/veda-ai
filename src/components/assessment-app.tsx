@@ -376,6 +376,23 @@ export function AssessmentApp() {
         </div>
         <p className="helper">The sample is local, precomputed assessment data; it makes no AI request. Real extraction requires the server-only provider configuration described in the README.</p>
       </section>
+      <section id="how-it-works" className="guide-section" aria-labelledby="how-it-works-title">
+        <div className="guide-intro"><p className="section-label">A reviewable path</p><h2 id="how-it-works-title">From a stack of pages to a teacher’s decision.</h2><p>VedaAI handles preparation and association. You keep the source page in view, inspect each match, and make the final call.</p></div>
+        <ol className="guide-steps">
+          <li><span className="guide-index">01</span><div><h3>Prepare in the browser</h3><p>Choose one question paper and one answer document. Pages are oriented, compressed, and checked before analysis begins.</p></div></li>
+          <li><span className="guide-index">02</span><div><h3>Find and connect</h3><p>Visible questions and answer blocks are extracted, then explicit labels are matched before any uncertain association is suggested.</p></div></li>
+          <li><span className="guide-index">03</span><div><h3>Review against the page</h3><p>Select a question to see its source region, clear or reassign a match, and treat every grade as provisional feedback.</p></div></li>
+        </ol>
+      </section>
+      <section id="privacy" className="privacy-section" aria-labelledby="privacy-title">
+        <div className="privacy-header"><p className="section-label">Your data boundary</p><h2 id="privacy-title">Clear about what stays, what is processed, and what needs review.</h2><p>Use only documents you are authorized to process. VedaAI is designed to support a teacher’s review, not replace it.</p></div>
+        <dl className="privacy-ledger">
+          <div><dt>Stays in this browser</dt><dd>Original uploads and the active session. Refreshing the page clears local session state.</dd></div>
+          <div><dt>Sent in live mode</dt><dd>Prepared, compressed page images are sent to the configured OpenAI service for extraction and provisional feedback.</dd></div>
+          <div><dt>Needs a human check</dt><dd>Every highlighted region, uncertain mapping, and AI-estimated grade before it is used in any assessment decision.</dd></div>
+        </dl>
+        <p className="privacy-footnote">The local sample never sends a provider request. Do not use real student work without the appropriate consent, retention policy, and institutional approval.</p>
+      </section>
     </main>;
   }
 
