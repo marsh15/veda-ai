@@ -18,10 +18,10 @@ export type OpenAiJsonInput<T> = {
 const ResponsesPayloadSchema = z.object({
   status: z.string().optional(),
   output_text: z.string().optional(),
-  error: z.object({ code: z.string().optional() }).optional(),
+  error: z.unknown().optional(),
   output: z.array(z.object({
     type: z.string(),
-    content: z.array(z.object({ type: z.string(), text: z.string().optional() })).optional(),
+    content: z.array(z.object({ type: z.string(), text: z.string().nullable().optional() })).optional(),
   })).optional(),
 });
 

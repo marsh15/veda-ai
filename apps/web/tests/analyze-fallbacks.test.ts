@@ -5,7 +5,7 @@ import { analyzeLivePage } from "@/server/providers/analyze";
 
 const request = (kind: "questions" | "answers"): AnalyzePageRequest => ({ kind, pageIndex: 0, pageCount: 1, sourceWidth: 1_000, sourceHeight: 1_000, sha256: "a".repeat(64) });
 const image = { bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]), mimeType: "image/jpeg" };
-function response(text: string) { return new Response(JSON.stringify({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text }] }] }), { status: 200, headers: { "content-type": "application/json" } }); }
+function response(text: string) { return new Response(JSON.stringify({ status: "completed", error: null, incomplete_details: null, output: [{ type: "message", content: [{ type: "output_text", text, annotations: [] }] }] }), { status: 200, headers: { "content-type": "application/json" } }); }
 
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
