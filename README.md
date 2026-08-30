@@ -1,6 +1,6 @@
 # VedaAI assessment mapping
 
-VedaAI is a privacy-minded Next.js workspace for reviewing handwritten assessment answers beside their printed questions. It includes a clearly labelled local sample so the core mapping interaction can be evaluated without provider keys.
+VedaAI is a privacy-minded pnpm monorepo for reviewing handwritten assessment answers beside their printed questions. It includes a clearly labelled local sample so the core mapping interaction can be evaluated without provider keys.
 
 ## What works today
 
@@ -15,7 +15,7 @@ VedaAI is a privacy-minded Next.js workspace for reviewing handwritten assessmen
 
 ```bash
 pnpm install
-cp .env.example .env.local
+cp apps/web/.env.example apps/web/.env.local
 pnpm dev
 ```
 
@@ -28,13 +28,21 @@ pnpm test
 pnpm build
 ```
 
+## Repository layout
+
+- `apps/web` — the Next.js web application, API routes, browser preparation, and end-to-end tests.
+- `packages/core` — reusable assessment schemas, fixtures, mapping, and grading logic.
+- `docs` — architecture decisions and project documentation.
+
+The root scripts delegate to the web app, so the commands above remain the same from the repository root. For Vercel, set the project Root Directory to `apps/web` and keep the pnpm workspace lockfile at the repository root.
+
 ## Architecture
 
-Original documents stay in browser memory. The interactive app prepares compressed, individually validated page images client-side and posts those pages—not the original files—to the typed `POST /api/analyze-page` boundary. Every provider response is parsed with schemas in `src/domain/schemas.ts`.
+Original documents stay in browser memory. The interactive app prepares compressed, individually validated page images client-side and posts those pages—not the original files—to the typed `POST /api/analyze-page` boundary. Every provider response is parsed with schemas in `packages/core/src/schemas.ts`.
 
 The repository currently ships a deterministic mock adapter to make the sample testable without credentials. It is intentionally labelled in the UI and API; it is not presented as live OpenAI extraction or grading.
 
-`src/domain/mapping.ts` resolves answers in this order: unique explicit label, labelled continuation, unambiguous high-confidence semantic candidate, then visible review/unmatched results. It does not overwrite an explicit match. `src/domain/grading.ts` returns provisional feedback only and never prevents mapping from completing.
+`packages/core/src/mapping.ts` resolves answers in this order: unique explicit label, labelled continuation, unambiguous high-confidence semantic candidate, then visible review/unmatched results. It does not overwrite an explicit match. `packages/core/src/grading.ts` returns provisional feedback only and never prevents mapping from completing.
 
 ## Provider configuration for production
 

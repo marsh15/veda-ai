@@ -1,39 +1,18 @@
 {
-  "name": "veda-ai",
+  "name": "veda-ai-monorepo",
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "eslint",
-    "typegen": "next typegen",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:coverage": "vitest run --coverage",
-    "test:watch": "vitest",
-    "test:e2e": "playwright test"
-  },
-  "dependencies": {
-    "next": "16.3.3",
-    "pdfjs-dist": "^6.3.289",
-    "react": "19.2.8",
-    "react-dom": "19.2.8",
-    "server-only": "^0.0.1",
-    "zod": "^4.4.3"
-  },
-  "devDependencies": {
-    "@playwright/test": "^1.62.1",
-    "@tailwindcss/postcss": "^4",
-    "@types/node": "^20",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
-    "@vitest/coverage-v8": "^4.1.11",
-    "eslint": "^9",
-    "eslint-config-next": "16.3.3",
-    "tailwindcss": "^4",
-    "typescript": "^5",
-    "vitest": "^4.1.11"
+    "dev": "pnpm --filter @veda-ai/web dev",
+    "build": "pnpm --filter @veda-ai/web build",
+    "start": "pnpm --filter @veda-ai/web start",
+    "lint": "pnpm --filter @veda-ai/web lint",
+    "typegen": "pnpm --filter @veda-ai/web typegen",
+    "typecheck": "pnpm --filter @veda-ai/core --filter @veda-ai/web typecheck",
+    "test": "pnpm --filter @veda-ai/web test",
+    "test:coverage": "pnpm --filter @veda-ai/web test:coverage",
+    "test:watch": "pnpm --filter @veda-ai/web test:watch",
+    "test:e2e": "pnpm --filter @veda-ai/web test:e2e"
   },
   "packageManager": "pnpm@10.30.0"
 }

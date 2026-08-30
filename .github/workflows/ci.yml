@@ -22,5 +22,5 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test:coverage
       - run: pnpm build
-      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm --filter @veda-ai/web exec playwright install --with-deps chromium
       - run: pnpm test:e2e
