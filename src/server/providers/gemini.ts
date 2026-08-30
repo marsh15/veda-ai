@@ -15,6 +15,14 @@ const InteractionResponseSchema = z.object({
 
 type JsonSchema = Record<string, unknown>;
 
+export type GeminiJsonInput<T> = {
+  prompt: string;
+  schema: JsonSchema;
+  resultSchema: z.ZodType<T>;
+  image?: { bytes: Uint8Array; mimeType: string };
+  maxOutputTokens?: number;
+};
+
 function outputTextFromSteps(payload: unknown) {
   const parsed = InteractionResponseSchema.safeParse(payload);
   if (!parsed.success || (parsed.data.status && parsed.data.status !== "completed")) {
@@ -26,26 +34,27 @@ function outputTextFromSteps(payload: unknown) {
   return text;
 }
 
-/**
- * Gemini's current Interactions API uses response_format { type: "text",
- * mime_type: "application/json", schema } and returns model content in steps.
- * Official docs: https://ai.google.dev/gemini-api/docs/structured-output
- */
-export async function generateGeminiJson<T>(input: {
-  prompt: string;
-  schema: JsonSchema;
-  resultSchema: z.ZodType<T>;
-  image?: { bytes: Uint8Array; mimeType: string };
-  maxOutputTokens?: number;
-}): Promise<T> {
+function parseModelJson<T>(text: string, resultSchema: z.ZodType<T>): T {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new ProviderError("GEMINI_JSON_INVALID", false);
+  }
+  const parsed = resultSchema.safeParse(json);
+  if (!parsed.success) throw new ProviderError("GEMINI_SCHEMA_INVALID", false);
+  return parsed.data;
+}
+
+async function requestGeminiText<T>(input: GeminiJsonInput<T>, prompt: string, includeImage: boolean): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || !isGeminiConfigured()) throw new ProviderError("GEMINI_NOT_CONFIGURED", false);
 
   const requestBody = {
     model: getGeminiModel(),
     input: [
-      { type: "text", text: input.prompt },
-      ...(input.image ? [{ type: "image", data: Buffer.from(input.image.bytes).toString("base64"), mime_type: input.image.mimeType }] : []),
+      { type: "text", text: prompt },
+      ...(includeImage && input.image ? [{ type: "image", data: Buffer.from(input.image.bytes).toString("base64"), mime_type: input.image.mimeType }] : []),
     ],
     response_format: { type: "text", mime_type: "application/json", schema: input.schema },
     generation_config: { max_output_tokens: input.maxOutputTokens ?? 4_096 },
@@ -69,16 +78,32 @@ export async function generateGeminiJson<T>(input: {
       throw new ProviderError("GEMINI_NETWORK_FAILURE", true);
     }
     if (!response.ok) throw new ProviderError("GEMINI_REQUEST_FAILED", isRetriableStatus(response.status));
-    const payload: unknown = await response.json().catch(() => undefined);
-    const text = outputTextFromSteps(payload);
-    let json: unknown;
-    try {
-      json = JSON.parse(text);
-    } catch {
-      throw new ProviderError("GEMINI_JSON_INVALID", false);
-    }
-    const parsed = input.resultSchema.safeParse(json);
-    if (!parsed.success) throw new ProviderError("GEMINI_SCHEMA_INVALID", false);
-    return parsed.data;
+    return outputTextFromSteps(await response.json().catch(() => undefined));
   });
+}
+
+function repairPrompt(input: GeminiJsonInput<unknown>, invalidOutput: string) {
+  // The failed output is already model-provided content from this request. It is
+  // deliberately not logged or persisted, but is included once so Gemini can
+  // repair malformed JSON without asking the application to guess its meaning.
+  return `${input.prompt}\n\nYour previous response was not valid for the required JSON schema. Return one corrected JSON object only. Do not add markdown or commentary. Preserve only information supported by the page.\nPrevious response:\n${invalidOutput.slice(0, 24_000)}`;
+}
+
+/**
+ * Gemini's current Interactions API uses response_format { type: "text",
+ * mime_type: "application/json", schema } and returns model content in steps.
+ * Official docs: https://ai.google.dev/gemini-api/docs/structured-output
+ */
+export async function generateGeminiJson<T>(input: GeminiJsonInput<T>): Promise<T> {
+  const firstOutput = await requestGeminiText(input, input.prompt, true);
+  try {
+    return parseModelJson(firstOutput, input.resultSchema);
+  } catch (error) {
+    if (!(error instanceof ProviderError) || !["GEMINI_JSON_INVALID", "GEMINI_SCHEMA_INVALID"].includes(error.code)) throw error;
+
+    // Exactly one schema-repair request is made. A malformed repair response is
+    // propagated so the caller can select its non-generative fallback.
+    const repairedOutput = await requestGeminiText(input, repairPrompt(input, firstOutput), true);
+    return parseModelJson(repairedOutput, input.resultSchema);
+  }
 }

@@ -16,7 +16,9 @@ export function isGeminiConfigured() {
 }
 
 export function isLiveAnalysisConfigured() {
-  return isVisionConfigured() && isGeminiConfigured();
+  // Vision enriches Gemini extraction with OCR geometry, but Gemini can still
+  // extract visual regions when Vision is unavailable or intentionally omitted.
+  return isGeminiConfigured();
 }
 
 export function getGeminiModel() {
