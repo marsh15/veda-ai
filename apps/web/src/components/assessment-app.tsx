@@ -397,7 +397,7 @@ export function AssessmentApp() {
   }
 
   if (session.phase === "error") {
-    return <main className="app-shell processing-screen"><Topbar compact /><section className="processing-card" aria-live="assertive"><p className="eyebrow">Session paused</p><h1>We did not process those files.</h1><p>{session.notice}</p>{failedPages.filter((failed) => failed.kind === "questions").map((failed) => <button className="button button-secondary" key={failed.page.id} disabled={isUploading} onClick={() => retryFailedPage(failed)}>Retry question page {failed.page.pageIndex + 1}</button>)}<button className="button button-secondary" onClick={resetSession}>Return to upload</button></section></main>;
+    return <main className="app-shell processing-screen"><Topbar compact /><section className="processing-card" aria-live="assertive"><p className="eyebrow">Session paused</p><h1>We did not process those files.</h1><p>{session.notice}</p>{workflowWarnings[0] && <p className="processing-warning">{workflowWarnings[0]}</p>}{failedPages.filter((failed) => failed.kind === "questions").map((failed) => <button className="button button-secondary" key={failed.page.id} disabled={isUploading} onClick={() => retryFailedPage(failed)}>Retry question page {failed.page.pageIndex + 1}</button>)}<button className="button button-secondary" onClick={resetSession}>Return to upload</button></section></main>;
   }
   if (session.phase !== "complete") {
     const detail = phaseDetails[session.phase];

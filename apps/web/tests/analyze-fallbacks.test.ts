@@ -52,4 +52,21 @@ describe("OpenAI live analysis", () => {
     expect(repairRequest.input[0].content[0].text).toContain("previous response did not match");
     expect(result.questions).toHaveLength(1);
   });
+
+  it("reinspects a page when the first pass returns no questions", async () => {
+    vi.stubEnv("OPENAI_API_KEY", "openai-test-key");
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response(JSON.stringify({ items: [] })))
+      .mockResolvedValueOnce(response(JSON.stringify({ items: [{
+        printedLabel: "Q1", number: "1", part: null, sharedStem: null, text: "Explain the result.", effectiveText: "Explain the result.", maxMarks: null,
+        visualRect: { x: 100, y: 180, width: 700, height: 120 }, confidence: "medium", warnings: [],
+      }] })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await analyzeLivePage(request("questions"), image);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).input[0].content[0].text).toContain("recovery pass");
+    expect(result.questions).toHaveLength(1);
+  });
 });

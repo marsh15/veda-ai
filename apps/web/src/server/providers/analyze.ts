@@ -46,13 +46,21 @@ function resultConfidence(items: Array<{ confidence: Confidence }>): Confidence 
   if (items.some((item) => item.confidence === "medium")) return "medium";
   return "high";
 }
-function questionPrompt(request: AnalyzePageRequest) { return `Extract only clearly visible printed assessment questions or subparts from this page. Preserve printed labels, physical order, shared stems, and marks when visible. visualRect is required in source-image pixels { x, y, width, height } for every item. Do not invent text or marks. Page: ${request.pageIndex + 1}/${request.pageCount}.`; }
+function questionPrompt(request: AnalyzePageRequest) { return `Extract every clearly visible numbered or lettered printed assessment question or subpart from this page. If any question text is visible, do not return an empty items array. Preserve printed labels, physical order, shared stems, and marks when visible. visualRect is required in source-image pixels { x, y, width, height } for every item. Do not invent text or marks. Page: ${request.pageIndex + 1}/${request.pageCount}.`; }
 function answerPrompt(request: AnalyzePageRequest) { return `Extract distinct handwritten answer blocks from this page. Preserve readable transcription, identify labels only when actually written, and do not infer correctness. visualRect is required in source-image pixels { x, y, width, height } for every item. Known question labels: ${JSON.stringify(request.questionIndex ?? [])}.`; }
 
 /** Performs visual extraction with the OpenAI Responses API for one prepared image page. */
 export async function analyzeLivePage(request: AnalyzePageRequest, image: { bytes: Uint8Array; mimeType: string }): Promise<AnalyzePageResult> {
   if (request.kind === "questions") {
-    const output = await generateOpenAiJson({ prompt: questionPrompt(request), schema: QUESTION_JSON_SCHEMA, resultSchema: QuestionExtractionSchema, image });
+    let output = await generateOpenAiJson({ prompt: questionPrompt(request), schema: QUESTION_JSON_SCHEMA, resultSchema: QuestionExtractionSchema, image });
+    if (output.items.length === 0) {
+      output = await generateOpenAiJson({
+        prompt: `${questionPrompt(request)}\n\nReinspect the page at high detail. This is a recovery pass after an empty result. Look for question numbers at the left margin, wrapped lines, and subparts. Return at least one item when any printed question is present; use a conservative visualRect around the complete visible item.`,
+        schema: QUESTION_JSON_SCHEMA,
+        resultSchema: QuestionExtractionSchema,
+        image,
+      });
+    }
     const questions = output.items.map((item, index) => {
       const region = visualRegion(item.visualRect, index, request.sourceWidth, request.sourceHeight);
       return { id: randomUUID(), ordinal: index + 1, printedLabel: item.printedLabel, number: item.number, part: item.part, sharedStem: item.sharedStem, text: item.text, effectiveText: item.effectiveText, maxMarks: item.maxMarks, sourceRegions: [{ pageIndex: request.pageIndex, rect: region.rect, source: region.source, confidence: item.confidence }], confidence: item.confidence, warnings: [...item.warnings, "OpenAI visual extraction supplied this region; review the overlay before use."] };
