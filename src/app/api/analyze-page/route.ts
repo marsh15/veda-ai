@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 
 import { sampleAnswerCandidates, sampleQuestions } from "@/domain/fixtures";
 import { AnalyzePageRequestSchema, AnalyzePageResultSchema } from "@/domain/schemas";
-import { jsonError, noStoreHeaders } from "@/lib/api";
+import { jsonError, noStoreHeaders, readRequestBytes } from "@/lib/api";
+import { hasSafePixelCount, readImageDimensions } from "@/lib/image-dimensions";
 import { analyzeLivePage } from "@/server/providers/analyze";
 import { getAnalysisMode } from "@/server/providers/config";
 import { ProviderError } from "@/server/providers/errors";
@@ -12,8 +13,17 @@ export const maxDuration = 60;
 
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_MULTIPART_BYTES = 5 * 1024 * 1024;
+const MAX_PREPARED_IMAGE_PIXELS = 4_000_000;
+const MAX_QUESTION_INDEX_BYTES = 96 * 1024;
 const imageTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+const FORM_FIELDS = new Set(["image", "kind", "pageIndex", "pageCount", "sourceWidth", "sourceHeight", "sha256", "questionIndex"]);
+
+function copyToArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const output = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(output).set(bytes);
+  return output;
+}
 
 function startsWith(bytes: Uint8Array, prefix: readonly number[]) {
   if (bytes.length < prefix.length) return false;
@@ -29,20 +39,29 @@ function hasExpectedSignature(bytes: Uint8Array, mimeType: string) {
 
 async function parseMultipartRequest(request: Request) {
   if (!request.headers.get("content-type")?.toLowerCase().includes("multipart/form-data")) return { error: jsonError("validation", "MULTIPART_REQUIRED", "Send the prepared page as multipart form data.") } as const;
-  const contentLength = Number(request.headers.get("content-length"));
-  if (Number.isFinite(contentLength) && contentLength > MAX_MULTIPART_BYTES) return { error: jsonError("validation", "REQUEST_TOO_LARGE", "The prepared page request is too large.") } as const;
+  const contentType = request.headers.get("content-type");
+  if (!contentType) return { error: jsonError("validation", "MULTIPART_REQUIRED", "Send the prepared page as multipart form data.") } as const;
+  let rawBody: Uint8Array;
+  try { rawBody = await readRequestBytes(request, MAX_MULTIPART_BYTES); }
+  catch { return { error: jsonError("validation", "REQUEST_TOO_LARGE", "The prepared page request is too large.", false, 413) } as const; }
   let form: FormData;
-  try { form = await request.formData(); } catch { return { error: jsonError("validation", "INVALID_MULTIPART", "The prepared page could not be read.") } as const; }
+  try { form = await new Request(request.url, { method: "POST", headers: { "content-type": contentType }, body: copyToArrayBuffer(rawBody) }).formData(); } catch { return { error: jsonError("validation", "INVALID_MULTIPART", "The prepared page could not be read.") } as const; }
+  const fields = Array.from(form.entries());
+  if (fields.some(([name]) => !FORM_FIELDS.has(name)) || new Set(fields.map(([name]) => name)).size !== fields.length) return { error: jsonError("validation", "INVALID_MULTIPART", "Provide each prepared-page field exactly once.") } as const;
   const image = form.get("image");
   if (!(image instanceof File)) return { error: jsonError("validation", "IMAGE_REQUIRED", "Provide one prepared image page.") } as const;
   if (!imageTypes.has(image.type) || image.size === 0 || image.size > MAX_IMAGE_BYTES) return { error: jsonError("validation", "INVALID_IMAGE", "Use a JPEG, PNG, or WebP image page under 4 MB.") } as const;
   const bytes = new Uint8Array(await image.arrayBuffer());
   if (!hasExpectedSignature(bytes, image.type)) return { error: jsonError("validation", "INVALID_IMAGE_SIGNATURE", "The file contents do not match its image type.") } as const;
+  const dimensions = readImageDimensions(bytes, image.type as "image/jpeg" | "image/png" | "image/webp");
+  if (!dimensions || !hasSafePixelCount(dimensions, MAX_PREPARED_IMAGE_PIXELS)) return { error: jsonError("validation", "INVALID_IMAGE_DIMENSIONS", "The prepared image dimensions are invalid or exceed the pixel limit.") } as const;
   const questionIndexText = form.get("questionIndex");
   let questionIndex: unknown;
+  if (typeof questionIndexText === "string" && questionIndexText.length > MAX_QUESTION_INDEX_BYTES) return { error: jsonError("validation", "INVALID_QUESTION_INDEX", "questionIndex is too large.") } as const;
   try { questionIndex = questionIndexText === null || questionIndexText === "" ? undefined : JSON.parse(String(questionIndexText)); } catch { return { error: jsonError("validation", "INVALID_QUESTION_INDEX", "questionIndex must be valid JSON.") } as const; }
   const metadata = AnalyzePageRequestSchema.safeParse({ kind: form.get("kind"), pageIndex: Number(form.get("pageIndex")), pageCount: Number(form.get("pageCount")), sourceWidth: Number(form.get("sourceWidth")), sourceHeight: Number(form.get("sourceHeight")), sha256: form.get("sha256"), questionIndex });
   if (!metadata.success) return { error: jsonError("validation", "INVALID_REQUEST", "The page metadata did not match the assessment contract.") } as const;
+  if (metadata.data.sourceWidth !== dimensions.width || metadata.data.sourceHeight !== dimensions.height) return { error: jsonError("validation", "DIMENSION_MISMATCH", "The prepared image dimensions do not match its metadata.") } as const;
   const actualHash = createHash("sha256").update(bytes).digest("hex");
   if (actualHash !== metadata.data.sha256.toLowerCase()) return { error: jsonError("validation", "HASH_MISMATCH", "The prepared page hash does not match its bytes.") } as const;
   return { data: metadata.data, image: { bytes, mimeType: image.type } } as const;

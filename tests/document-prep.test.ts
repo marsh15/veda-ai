@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   mapWithConcurrency,
+  assertRasterDimensions,
   readJpegExifOrientation,
   sha256,
   sniffDocumentMimeType,
@@ -44,6 +45,23 @@ describe("document preparation validation", () => {
     );
     expect(tooMany.issues).toContainEqual(expect.objectContaining({ code: "too-many-files" }));
   });
+
+  it("accepts either one PDF or an ordered image group, never a mix", async () => {
+    const pdf = file([0x25, 0x50, 0x44, 0x46, 0x2d], "paper.pdf", "application/pdf");
+    const image = file([0xff, 0xd8, 0xff], "page.jpg", "image/jpeg");
+
+    await expect(validateDocumentFiles([pdf])).resolves.toMatchObject({ valid: true });
+    await expect(validateDocumentFiles([image, file([0xff, 0xd8, 0xff], "page-2.jpg", "image/jpeg")])).resolves.toMatchObject({ valid: true });
+    await expect(validateDocumentFiles([pdf, image])).resolves.toMatchObject({ valid: false, issues: [expect.objectContaining({ code: "mixed-document-kinds" })] });
+    await expect(validateDocumentFiles([pdf, file([0x25, 0x50, 0x44, 0x46, 0x2d], "paper-2.pdf", "application/pdf")])).resolves.toMatchObject({ valid: false, issues: [expect.objectContaining({ code: "mixed-document-kinds" })] });
+  });
+
+  it("caps total source bytes independently of individual file limits", async () => {
+    const first = file([0xff, 0xd8, 0xff, 0, 0], "first.jpg", "image/jpeg");
+    const second = file([0xff, 0xd8, 0xff, 0, 0], "second.jpg", "image/jpeg");
+    const result = await validateDocumentFiles([first, second], { maxTotalSourceBytes: 8 });
+    expect(result).toMatchObject({ valid: false, issues: [expect.objectContaining({ code: "selection-too-large" })] });
+  });
 });
 
 describe("document preparation helpers", () => {
@@ -67,5 +85,11 @@ describe("document preparation helpers", () => {
 
   it("defaults safely when a JPEG does not include an EXIF orientation", async () => {
     expect(await readJpegExifOrientation(new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])]))).toBe(1);
+  });
+
+  it("rejects invalid and oversized decoded rasters before canvas allocation", () => {
+    expect(() => assertRasterDimensions(2_000, 2_000, 4_000_000, "image")).not.toThrow();
+    expect(() => assertRasterDimensions(2_001, 2_000, 4_000_000, "image")).toThrow("pixel limit");
+    expect(() => assertRasterDimensions(0, 2_000, 4_000_000, "image")).toThrow("pixel limit");
   });
 });
