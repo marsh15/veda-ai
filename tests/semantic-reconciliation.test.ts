@@ -13,7 +13,7 @@ const unlabelledAnswer = (id: string, transcription: string): AnswerCandidate =>
   transcription,
 });
 
-describe("Gemini semantic reconciliation", () => {
+describe("OpenAI semantic reconciliation", () => {
   it("reconciles a paraphrase only after explicit labels are resolved locally", async () => {
     const labelledQuestion = sampleQuestions[0];
     const paraphraseQuestion = sampleQuestions[3];

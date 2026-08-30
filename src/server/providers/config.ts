@@ -7,20 +7,14 @@ export function getAnalysisMode(): AnalysisMode {
   return isLiveAnalysisConfigured() ? "live" : "unavailable";
 }
 
-export function isVisionConfigured() {
-  return Boolean(process.env.GOOGLE_CLOUD_VISION_API_KEY);
-}
-
-export function isGeminiConfigured() {
-  return Boolean(process.env.GEMINI_API_KEY);
+export function isOpenAiConfigured() {
+  return Boolean(process.env.OPENAI_API_KEY);
 }
 
 export function isLiveAnalysisConfigured() {
-  // Vision enriches Gemini extraction with OCR geometry, but Gemini can still
-  // extract visual regions when Vision is unavailable or intentionally omitted.
-  return isGeminiConfigured();
+  return isOpenAiConfigured();
 }
 
-export function getGeminiModel() {
-  return process.env.GEMINI_MODEL ?? "gemini-3.7-flash";
+export function getOpenAiModel() {
+  return process.env.OPENAI_MODEL ?? "gpt-5.4-mini";
 }

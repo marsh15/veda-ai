@@ -2,11 +2,11 @@ import type { AnswerCandidate, Question } from "@/domain/schemas";
 
 const id = (value: string) => `00000000-0000-4000-8000-${value.padStart(12, "0")}`;
 
-const region = (pageIndex: number, x: number, y: number, width: number, height: number, source: "vision-lines" | "gemini-visual" = "vision-lines") => ({
+const region = (pageIndex: number, x: number, y: number, width: number, height: number, source: "openai-visual" = "openai-visual") => ({
   pageIndex,
   rect: { x, y, width, height },
   source,
-  confidence: source === "vision-lines" ? ("high" as const) : ("medium" as const),
+  confidence: "high" as const,
 });
 
 /** Local, precomputed data for the sample workflow; it is not provider output. */
@@ -59,7 +59,7 @@ export const sampleAnswerCandidates: AnswerCandidate[] = [
   {
     id: id("104"), printedLabel: "Q.13", normalizedLabel: "13", transcription: "A convex lens ray diagram with principal axis, focal points, and image.",
     visualDescription: "Hand-drawn convex lens with two incident rays and labelled focal points.",
-    regions: [region(1, 0.1, 0.12, 0.78, 0.48, "gemini-visual")], confidence: "medium",
+    regions: [region(1, 0.1, 0.12, 0.78, 0.48)], confidence: "medium",
   },
   {
     id: id("105"), printedLabel: "Q 14", normalizedLabel: "14", transcription: "Water evaporates due to heat, condenses into clouds, then falls as precipitation.",

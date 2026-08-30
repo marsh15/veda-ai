@@ -3,7 +3,7 @@ import "server-only";
 import { z } from "zod";
 
 import type { Grade, GradeRequest, GradeSummary } from "@/domain/schemas";
-import { generateGeminiJson } from "@/server/providers/gemini";
+import { generateOpenAiJson } from "@/server/providers/openai";
 
 const GradeItemSchema = z.object({
   questionId: z.uuid(),
@@ -46,9 +46,9 @@ export function unavailableGradeSummary(request: GradeRequest, feedback = "AI fe
   };
 }
 
-/** Uses Gemini only for explicitly provisional feedback; it has no answer key or rubric. */
-export async function gradeWithGemini(request: GradeRequest): Promise<GradeSummary> {
-  const output = await generateGeminiJson({
+/** Uses OpenAI only for explicitly provisional feedback; it has no answer key or rubric. */
+export async function gradeWithOpenAi(request: GradeRequest): Promise<GradeSummary> {
+  const output = await generateOpenAiJson({
     prompt: `Give strictly provisional assessment feedback. No marking scheme or answer key was supplied: do not assert factual correctness. Grade only completeness, relevance, and clarity; when that cannot be judged, use unavailable or not-gradable. Never exceed maxMarks. Return one grade for every question id.\nAssessment: ${JSON.stringify(questionPayload(request))}`,
     schema: GRADING_JSON_SCHEMA,
     resultSchema: GradingOutputSchema,

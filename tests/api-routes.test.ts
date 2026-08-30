@@ -48,7 +48,7 @@ function fixtureAnalyzeRequest(
 
 describe("API request helpers", () => {
   it("returns a no-store, parseable error response for known error conditions", async () => {
-    const response = jsonError("analysis", "UPSTREAM_UNAVAILABLE", "Vision timed out", true, 503);
+    const response = jsonError("analysis", "UPSTREAM_UNAVAILABLE", "OpenAI timed out", true, 503);
 
     expect(response.status).toBe(503);
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -100,9 +100,8 @@ describe("API request helpers", () => {
 describe("mock assessment route handlers", () => {
   it("reports provider configuration without exposing secrets", async () => {
     vi.stubEnv("ANALYSIS_MODE", "fixture");
-    vi.stubEnv("GOOGLE_CLOUD_VISION_API_KEY", "test-vision-key");
-    vi.stubEnv("GEMINI_API_KEY", "test-gemini-key");
-    vi.stubEnv("GEMINI_MODEL", "test-model");
+    vi.stubEnv("OPENAI_API_KEY", "test-openai-key");
+    vi.stubEnv("OPENAI_MODEL", "test-model");
 
     const response = (await health())!;
 
@@ -110,7 +109,7 @@ describe("mock assessment route handlers", () => {
     await expect(response.json()).resolves.toEqual({
       status: "ready",
       mode: "fixture",
-      providers: { visionConfigured: true, geminiConfigured: true, model: "test-model" },
+      providers: { openAiConfigured: true, model: "test-model" },
     });
     vi.unstubAllEnvs();
   });

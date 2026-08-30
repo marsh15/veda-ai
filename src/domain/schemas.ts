@@ -32,7 +32,7 @@ export const NormalizedRegionSchema = z
     pageIndex: z.number().int().min(0),
     rect: NormalizedRectSchema,
     polygon: z.array(NormalizedPointSchema).min(3).max(64).optional(),
-    source: z.enum(["vision-lines", "gemini-visual", "geometric-fallback"]),
+    source: z.enum(["openai-visual", "geometric-fallback"]),
     confidence: ConfidenceSchema,
   })
   .strict();
@@ -185,8 +185,7 @@ export const HealthResponseSchema = z
     mode: z.enum(["fixture", "live", "unavailable"]),
     providers: z
       .object({
-        visionConfigured: z.boolean(),
-        geminiConfigured: z.boolean(),
+        openAiConfigured: z.boolean(),
         model: z.string().min(1),
       })
       .strict(),

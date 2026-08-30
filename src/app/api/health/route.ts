@@ -1,6 +1,6 @@
 import { HealthResponseSchema } from "@/domain/schemas";
 import { noStoreHeaders } from "@/lib/api";
-import { getAnalysisMode, getGeminiModel, isGeminiConfigured, isVisionConfigured } from "@/server/providers/config";
+import { getAnalysisMode, getOpenAiModel, isOpenAiConfigured } from "@/server/providers/config";
 
 export async function GET() {
   const mode = getAnalysisMode();
@@ -8,9 +8,8 @@ export async function GET() {
     status: mode === "unavailable" ? "unavailable" : "ready",
     mode,
     providers: {
-      visionConfigured: isVisionConfigured(),
-      geminiConfigured: isGeminiConfigured(),
-      model: getGeminiModel(),
+      openAiConfigured: isOpenAiConfigured(),
+      model: getOpenAiModel(),
     },
   });
   return Response.json(body, { headers: noStoreHeaders });
