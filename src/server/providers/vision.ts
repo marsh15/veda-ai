@@ -34,7 +34,10 @@ function base64(bytes: Uint8Array) {
 }
 
 function toLine(id: string, words: Array<{ symbols: Array<{ text: string }>; boundingBox?: { vertices: Array<{ x?: number; y?: number }> } }>): OcrLine | null {
-  const text = words.flatMap((word) => word.symbols.map((symbol) => symbol.text)).join(" ").replace(/\s+/g, " ").trim();
+  // Vision returns symbols for characters and words for actual token gaps.
+  // Joining every symbol with spaces turns "Q1" into "Q 1", which breaks
+  // label extraction and makes the conservative OCR fallback unreliable.
+  const text = words.map((word) => word.symbols.map((symbol) => symbol.text).join("")).join(" ").replace(/\s+/g, " ").trim();
   const vertices = words.flatMap((word) => word.boundingBox?.vertices ?? []).filter((vertex) => Number.isFinite(vertex.x) && Number.isFinite(vertex.y));
   if (!text || vertices.length === 0) return null;
   const xs = vertices.map((vertex) => vertex.x as number);

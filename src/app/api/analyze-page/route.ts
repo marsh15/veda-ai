@@ -81,7 +81,7 @@ export async function POST(request: Request) {
   if ("error" in parsed) return parsed.error;
   const mode = getAnalysisMode();
   if (mode === "fixture") return Response.json(fixtureResult(parsed.data.kind, parsed.data.pageIndex), { headers: noStoreHeaders });
-  if (mode !== "live") return jsonError("analysis", "LIVE_ANALYSIS_UNAVAILABLE", "Live analysis requires both server-only Vision and Gemini credentials.", false, 503);
+  if (mode !== "live") return jsonError("analysis", "LIVE_ANALYSIS_UNAVAILABLE", "Live analysis requires a server-only Gemini credential.", false, 503);
   try {
     return Response.json(AnalyzePageResultSchema.parse(await analyzeLivePage(parsed.data, parsed.image)), { headers: noStoreHeaders });
   } catch (error) {
