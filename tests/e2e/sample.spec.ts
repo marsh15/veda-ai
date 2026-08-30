@@ -31,3 +31,15 @@ test("maps, remaps, and clears answers in the local sample", async ({ page }, te
   await expect(mappingSelect).toHaveValue("");
   await expect(page.getByRole("button", { name: /Q\.13 Draw a labelled ray diagram/ })).toContainText("Unanswered");
 });
+
+test("resizes desktop panes with the keyboard", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "mobile", "Splitters are intentionally hidden in the single-pane mobile layout.");
+  await page.goto("/");
+  await page.getByRole("button", { name: "Explore precomputed sample" }).click();
+
+  const splitter = page.getByRole("separator", { name: "Resize question list pane" });
+  await splitter.focus();
+  await expect(splitter).toHaveAttribute("aria-valuenow", "300");
+  await page.keyboard.press("ArrowRight");
+  await expect(splitter).toHaveAttribute("aria-valuenow", "320");
+});

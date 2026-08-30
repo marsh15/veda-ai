@@ -28,7 +28,9 @@ export async function retryProvider<T>(operation: () => Promise<T>, attempts = 3
     } catch (error) {
       lastError = error;
       if (!(error instanceof ProviderError) || !error.retriable || attempt === attempts - 1) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 200 * 2 ** attempt));
+      const cappedDelay = Math.min(2_000, 200 * 2 ** attempt);
+      const jitteredDelay = Math.round(cappedDelay * (0.75 + Math.random() * 0.5));
+      await new Promise((resolve) => setTimeout(resolve, jitteredDelay));
     }
   }
   throw lastError;

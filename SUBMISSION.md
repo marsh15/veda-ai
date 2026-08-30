@@ -4,7 +4,8 @@
 
 - Next.js 16 application, responsive sample and real-upload workflows.
 - Client-side PDF/image preparation, strict multipart boundary validation, Cloud Vision OCR, Gemini structured extraction, mapping, and nonblocking provisional grading adapters.
-- Mapping conflict handling, manual reassignment/clearing, source-image overlays, mobile navigation, CI, unit coverage, and desktop/mobile Playwright tests.
+- Mapping conflict handling, manual reassignment/clearing, source-image overlays, keyboard-operable desktop pane splitters, mobile navigation, CI, unit coverage, and desktop/mobile Playwright tests.
+- Nonblocking grading recovery, page-level extraction retry (including an all-question-page failure), cancellable in-progress uploads, and an axe-checked, labelled upload flow.
 
 ## Required external actions before submission
 
