@@ -4,32 +4,46 @@ import { z } from "zod";
 import { ApiErrorSchema } from "@/domain/schemas";
 
 export const noStoreHeaders = { "Cache-Control": "no-store" };
-const MAX_JSON_BODY_BYTES = 1 * 1024 * 1024;
+export const MAX_JSON_REQUEST_BYTES = 8 * 1024 * 1024;
 
-async function readJsonBodyWithinLimit(request: Request): Promise<string | null> {
-  const contentLength = Number(request.headers.get("content-length"));
-  if (Number.isFinite(contentLength) && contentLength > MAX_JSON_BODY_BYTES) return null;
-  if (!request.body) return "";
+class RequestBodyTooLargeError extends Error {}
 
+function declaredContentLength(request: Request): number | null {
+  const value = request.headers.get("content-length");
+  if (value === null) return null;
+  const length = Number(value);
+  return Number.isSafeInteger(length) && length >= 0 ? length : null;
+}
+
+/** Read a request body with a byte cap, including clients that omit Content-Length. */
+export async function readRequestBytes(request: Request, maxBytes: number): Promise<Uint8Array> {
+  const declaredLength = declaredContentLength(request);
+  if (declaredLength !== null && declaredLength > maxBytes) throw new RequestBodyTooLargeError();
+  if (!request.body) return new Uint8Array();
   const reader = request.body.getReader();
-  const decoder = new TextDecoder();
-  let received = 0;
-  let text = "";
+  const chunks: Uint8Array[] = [];
+  let length = 0;
   try {
     while (true) {
-      const next = await reader.read();
-      if (next.done) break;
-      received += next.value.byteLength;
-      if (received > MAX_JSON_BODY_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      length += value.byteLength;
+      if (length > maxBytes) {
         await reader.cancel();
-        return null;
+        throw new RequestBodyTooLargeError();
       }
-      text += decoder.decode(next.value, { stream: true });
+      chunks.push(value);
     }
-    return text + decoder.decode();
   } finally {
     reader.releaseLock();
   }
+  const body = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
 }
 
 export function jsonError(
@@ -49,14 +63,14 @@ export function jsonError(
   return Response.json(body, { status, headers: noStoreHeaders });
 }
 
-export async function parseJson<T extends z.ZodType>(request: Request, schema: T) {
+export async function parseJson<T extends z.ZodType>(request: Request, schema: T, maxBytes = MAX_JSON_REQUEST_BYTES) {
   try {
-    const text = await readJsonBodyWithinLimit(request);
-    if (text === null) return { error: jsonError("validation", "REQUEST_TOO_LARGE", "The JSON request is too large.", false, 413) };
-    const body: unknown = JSON.parse(text);
+    const bytes = await readRequestBytes(request, maxBytes);
+    const body: unknown = JSON.parse(new TextDecoder().decode(bytes));
     const parsed = schema.safeParse(body);
     return parsed.success ? { data: parsed.data } : { error: jsonError("validation", "INVALID_REQUEST", "The request did not match the expected assessment contract.") };
-  } catch {
+  } catch (error) {
+    if (error instanceof RequestBodyTooLargeError) return { error: jsonError("validation", "REQUEST_TOO_LARGE", "The request body is too large.", false, 413) };
     return { error: jsonError("validation", "INVALID_JSON", "Send a valid JSON request body.") };
   }
 }

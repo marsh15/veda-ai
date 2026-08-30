@@ -147,7 +147,7 @@ export const AnalyzePageRequestSchema = z
     sourceHeight: z.number().int().positive(),
     sha256: z.string().regex(/^[a-f0-9]{64}$/i, "sha256 must be a SHA-256 hash"),
     /** A compact index of already-extracted questions, used while reading answer pages. */
-    questionIndex: z.array(z.object({ id: z.uuid(), printedLabel: z.string().min(1) }).strict()).max(400).optional(),
+    questionIndex: z.array(z.object({ id: z.uuid(), printedLabel: z.string().min(1).max(120) }).strict()).max(400).optional(),
   })
   .strict()
   .superRefine((input, context) => {

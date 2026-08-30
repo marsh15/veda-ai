@@ -24,6 +24,12 @@ export interface DocumentPreparationOptions {
   maxPages?: number;
   /** Reject an individual source file larger than this value. */
   maxSourceFileBytes?: number;
+  /** Reject a selection whose combined source files exceed this value. */
+  maxTotalSourceBytes?: number;
+  /** Reject a decoded source image above this many pixels before canvas work. */
+  maxSourceImagePixels?: number;
+  /** Never allocate a preparation canvas above this many pixels. */
+  maxCanvasPixels?: number;
   /** A prepared page is recompressed until it is no larger than this value. */
   maxPreparedPageBytes?: number;
   /** Image/PDF render target for the longest edge. Images are never upscaled. */
@@ -36,8 +42,10 @@ export interface DocumentValidationIssue {
     | "empty-file"
     | "too-many-files"
     | "file-too-large"
+    | "selection-too-large"
     | "unsupported-file"
     | "mime-mismatch"
+    | "mixed-document-kinds"
     | "missing-browser-api";
   message: string;
 }
@@ -96,7 +104,10 @@ export class DocumentPreparationError extends Error {
 const DEFAULT_OPTIONS: Required<DocumentPreparationOptions> = {
   maxFiles: 20,
   maxPages: 20,
-  maxSourceFileBytes: 25 * 1024 * 1024,
+  maxSourceFileBytes: 10 * 1024 * 1024,
+  maxTotalSourceBytes: 10 * 1024 * 1024,
+  maxSourceImagePixels: 40_000_000,
+  maxCanvasPixels: 4_000_000,
   maxPreparedPageBytes: Math.floor(3.5 * 1024 * 1024),
   targetLongEdge: 2000,
 };
@@ -163,6 +174,15 @@ export async function validateDocumentFiles(
     });
   }
 
+  const totalBytes = files.reduce((total, file) => total + file.size, 0);
+  if (totalBytes > config.maxTotalSourceBytes) {
+    issues.push({
+      fileName: "selection",
+      code: "selection-too-large",
+      message: `A document selection must be ${formatBytes(config.maxTotalSourceBytes)} or smaller.`,
+    });
+  }
+
   for (const file of files.slice(0, config.maxFiles)) {
     if (file.size === 0) {
       issues.push({ fileName: file.name, code: "empty-file", message: "The file is empty." });
@@ -197,7 +217,29 @@ export async function validateDocumentFiles(
     validFiles.push({ file, mimeType, kind: kindForMimeType(mimeType) });
   }
 
+  const pdfs = validFiles.filter((entry) => entry.kind === "pdf");
+  if (pdfs.length > 0 && validFiles.length > 1) {
+    issues.push({
+      fileName: "selection",
+      code: "mixed-document-kinds",
+      message: "Upload exactly one PDF, or an ordered group of images — not both.",
+    });
+  }
+
   return { files: validFiles, issues, valid: issues.length === 0 };
+}
+
+/** Fail closed before allocating a canvas for a decoded or rendered raster. */
+export function assertRasterDimensions(
+  width: number,
+  height: number,
+  maxPixels: number,
+  label: string,
+  code: DocumentPreparationError["code"] = "image-decode",
+): void {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1 || !Number.isSafeInteger(maxPixels) || maxPixels < 1 || width > Math.floor(maxPixels / height)) {
+    throw new DocumentPreparationError(`${label} exceeds the allowed decoded pixel limit.`, code);
+  }
 }
 
 /** SHA-256 hash represented as 64 lower-case hexadecimal characters. */
@@ -302,14 +344,16 @@ async function prepareImage(
   try {
     const sourceWidth = decoded.width;
     const sourceHeight = decoded.height;
+    assertRasterDimensions(sourceWidth, sourceHeight, config.maxSourceImagePixels, "The source image");
     const rotated = orientation >= 5 && orientation <= 8;
     const orientedWidth = rotated ? sourceHeight : sourceWidth;
     const orientedHeight = rotated ? sourceWidth : sourceHeight;
     const { width, height } = dimensionsForLongEdge(orientedWidth, orientedHeight, config.targetLongEdge);
+    assertRasterDimensions(width, height, config.maxCanvasPixels, "The prepared image");
     const canvas = createCanvas(width, height);
     const context = getCanvasContext(canvas);
     drawOrientedImage(context, decoded.source, sourceWidth, sourceHeight, width, height, orientation);
-    return pendingPageFromCanvas(canvas, entry.file.name, "image", config, width, height);
+    return pendingPageFromCanvas(canvas, entry.file.name, "image", config);
   } catch (error) {
     if (error instanceof DocumentPreparationError) throw error;
     throw new DocumentPreparationError(`Could not prepare ${entry.file.name}.`, "image-decode");
@@ -363,15 +407,19 @@ async function preparePdf(
     return mapWithConcurrency(Array.from({ length: pdf.numPages }, (_, index) => index + 1), async (pageNumber) => {
       const page = await pdf!.getPage(pageNumber);
       const initialViewport = page.getViewport({ scale: 1 });
+      if (!Number.isFinite(initialViewport.width) || !Number.isFinite(initialViewport.height) || initialViewport.width <= 0 || initialViewport.height <= 0) {
+        throw new DocumentPreparationError("The PDF page has invalid dimensions.", "pdf-render");
+      }
       const scale = config.targetLongEdge / Math.max(initialViewport.width, initialViewport.height);
       const viewport = page.getViewport({ scale });
       const width = Math.max(1, Math.round(viewport.width));
       const height = Math.max(1, Math.round(viewport.height));
+      assertRasterDimensions(width, height, config.maxCanvasPixels, "The rendered PDF page", "pdf-render");
       const canvas = createCanvas(width, height);
       const context = getCanvasContext(canvas);
       await page.render({ canvasContext: context, viewport }).promise;
       page.cleanup();
-      return pendingPageFromCanvas(canvas, entry.file.name, "pdf", config, width, height);
+      return pendingPageFromCanvas(canvas, entry.file.name, "pdf", config);
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "The PDF could not be rendered.";
@@ -481,10 +529,9 @@ async function pendingPageFromCanvas(
   sourceFileName: string,
   sourceKind: DocumentInputKind,
   config: Required<DocumentPreparationOptions>,
-  width: number,
-  height: number,
 ): Promise<PendingPreparedPage> {
-  const blob = await canvasToCompressedJpeg(canvas, config.maxPreparedPageBytes);
+  const encoded = await canvasToCompressedJpeg(canvas, config.maxPreparedPageBytes);
+  const blob = encoded.blob;
   const file = new File([blob], pageFileName(sourceFileName), { type: "image/jpeg" });
   const hash = await sha256(file);
   return {
@@ -493,20 +540,20 @@ async function pendingPageFromCanvas(
     file,
     blob: file,
     mimeType: "image/jpeg",
-    width,
-    height,
+    width: encoded.width,
+    height: encoded.height,
     sha256: hash,
     previewUrl: URL.createObjectURL(file),
   };
 }
 
-async function canvasToCompressedJpeg(canvas: CanvasLike, maxBytes: number): Promise<Blob> {
+async function canvasToCompressedJpeg(canvas: CanvasLike, maxBytes: number): Promise<{ blob: Blob; width: number; height: number }> {
   let scale = 1;
   for (let resizeAttempt = 0; resizeAttempt < 4; resizeAttempt += 1) {
     const workingCanvas = scale === 1 ? canvas : resizeCanvas(canvas, scale);
     for (const quality of [0.9, 0.8, 0.7, 0.6, 0.5]) {
       const blob = await canvasToBlob(workingCanvas, "image/jpeg", quality);
-      if (blob.size <= maxBytes) return blob;
+      if (blob.size <= maxBytes) return { blob, width: workingCanvas.width, height: workingCanvas.height };
     }
     scale *= 0.8;
   }
