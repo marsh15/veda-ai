@@ -59,12 +59,24 @@ function buildMapping(
   return { questionId, answerCandidateIds, status, basis, confidence, conflictReason };
 }
 
-/**
- * Applies the product's deterministic precedence without provider calls:
- * unique labels, labelled continuations, high confidence semantic match,
- * then a visible review/unmatched result. It never replaces a label match.
- */
-export function mapAnswers(questions: Question[], answerCandidates: AnswerCandidate[]): MappingResult {
+export type SemanticMatch = {
+  questionId: string;
+  answerCandidateId: string;
+  confidence: Confidence;
+};
+
+export type SemanticReconciliationInput = {
+  questions: Question[];
+  answerCandidates: AnswerCandidate[];
+};
+
+type MappingState = {
+  claimed: Set<string>;
+  conflicts: string[];
+  mappings: Map<string, AnswerMapping>;
+};
+
+function beginMapping(questions: Question[], answerCandidates: AnswerCandidate[]): MappingState {
   const byQuestionLabel = new Map<string, Question[]>();
   const byCandidateLabel = new Map<string, AnswerCandidate[]>();
   const claimed = new Set<string>();
@@ -120,42 +132,138 @@ export function mapAnswers(questions: Question[], answerCandidates: AnswerCandid
     }
   }
 
+  return { claimed, conflicts, mappings };
+}
+
+function finishMapping(state: MappingState, questions: Question[], answerCandidates: AnswerCandidate[]): MappingResult {
   for (const question of questions) {
-    if (mappings.has(question.id)) continue;
+    if (!state.mappings.has(question.id)) {
+      state.mappings.set(question.id, buildMapping(question.id, [], "unanswered", "none", "high", null));
+    }
+  }
+
+  const orderedMappings = questions.map((question) => state.mappings.get(question.id) as AnswerMapping);
+  const unansweredQuestionIds = orderedMappings.filter((mapping) => mapping.status === "unanswered").map((mapping) => mapping.questionId);
+  const unmatchedCandidateIds = answerCandidates.filter((candidate) => !state.claimed.has(candidate.id)).map((candidate) => candidate.id);
+  const hasReview = orderedMappings.some((mapping) => mapping.status === "needs-review" || mapping.confidence !== "high");
+  const confidence: Confidence = state.conflicts.length > 0 || hasReview || unmatchedCandidateIds.length || unansweredQuestionIds.length ? "medium" : "high";
+
+  return { mappings: orderedMappings, unansweredQuestionIds, unmatchedCandidateIds, conflicts: state.conflicts, confidence };
+}
+
+/**
+ * Returns only items which lack an explicit label or labelled continuation.
+ * This is the sole input allowed to the live semantic provider.
+ */
+export function unresolvedSemanticReconciliationInput(questions: Question[], answerCandidates: AnswerCandidate[]): SemanticReconciliationInput {
+  const state = beginMapping(questions, answerCandidates);
+  return {
+    questions: questions.filter((question) => !state.mappings.has(question.id)),
+    answerCandidates: answerCandidates.filter((candidate) => !state.claimed.has(candidate.id) && candidateLabel(candidate) === null),
+  };
+}
+
+/**
+ * Applies provider results after the authoritative label/continuation pass.
+ * Invalid, low-confidence, duplicate, or conflicting provider suggestions are
+ * never promoted to an automatic answer mapping.
+ */
+export function mapAnswersWithSemanticMatches(questions: Question[], answerCandidates: AnswerCandidate[], semanticMatches: SemanticMatch[]): MappingResult {
+  const state = beginMapping(questions, answerCandidates);
+  const unresolved = unresolvedSemanticReconciliationInput(questions, answerCandidates);
+  const unresolvedQuestionIds = new Set(unresolved.questions.map((question) => question.id));
+  const unresolvedCandidateIds = new Set(unresolved.answerCandidates.map((candidate) => candidate.id));
+
+  const seenMatchPairs = new Set<string>();
+  const viableMatches = semanticMatches.filter((match) => {
+    const isViable = match.confidence !== "low"
+      && unresolvedQuestionIds.has(match.questionId)
+      && unresolvedCandidateIds.has(match.answerCandidateId);
+    const key = `${match.questionId}:${match.answerCandidateId}`;
+    if (!isViable || seenMatchPairs.has(key)) return false;
+    seenMatchPairs.add(key);
+    return true;
+  });
+  const lowConfidenceQuestionIds = new Set(
+    semanticMatches
+      .filter((match) => match.confidence === "low" && unresolvedQuestionIds.has(match.questionId) && unresolvedCandidateIds.has(match.answerCandidateId))
+      .map((match) => match.questionId),
+  );
+  const candidatesByQuestion = new Map<string, SemanticMatch[]>();
+  const questionsByCandidate = new Map<string, SemanticMatch[]>();
+  for (const match of viableMatches) {
+    candidatesByQuestion.set(match.questionId, [...(candidatesByQuestion.get(match.questionId) ?? []), match]);
+    questionsByCandidate.set(match.answerCandidateId, [...(questionsByCandidate.get(match.answerCandidateId) ?? []), match]);
+  }
+
+  for (const question of unresolved.questions) {
+    const uniqueMatches = candidatesByQuestion.get(question.id) ?? [];
+    const hasAmbiguousCandidate = uniqueMatches.some((match) => (questionsByCandidate.get(match.answerCandidateId)?.length ?? 0) > 1);
+
+    if (uniqueMatches.length > 1 || hasAmbiguousCandidate) {
+      const ids = uniqueMatches.map((match) => match.answerCandidateId);
+      ids.forEach((id) => state.claimed.add(id));
+      state.conflicts.push(`More than one semantic answer could match ${question.printedLabel}.`);
+      state.mappings.set(question.id, buildMapping(question.id, ids, "needs-review", "semantic", "medium", "Ambiguous semantic match"));
+      continue;
+    }
+
+    const match = uniqueMatches[0];
+    if (!match) {
+      if (lowConfidenceQuestionIds.has(question.id)) {
+        state.mappings.set(question.id, buildMapping(question.id, [], "unanswered", "none", "low", null));
+      }
+      continue;
+    }
+
+    state.claimed.add(match.answerCandidateId);
+    if (match.confidence === "high") {
+      state.mappings.set(question.id, buildMapping(question.id, [match.answerCandidateId], "answered", "semantic", "high", null));
+    } else {
+      state.mappings.set(question.id, buildMapping(question.id, [match.answerCandidateId], "needs-review", "semantic", "medium", "Semantic association requires review"));
+    }
+  }
+
+  return finishMapping(state, questions, answerCandidates);
+}
+
+/**
+ * Applies the product's deterministic precedence without provider calls:
+ * unique labels, labelled continuations, high confidence semantic match,
+ * then a visible review/unmatched result. It never replaces a label match.
+ */
+export function mapAnswers(questions: Question[], answerCandidates: AnswerCandidate[]): MappingResult {
+  const state = beginMapping(questions, answerCandidates);
+
+  for (const question of questions) {
+    if (state.mappings.has(question.id)) continue;
 
     const scored = answerCandidates
-      .filter((candidate) => !claimed.has(candidate.id) && candidateLabel(candidate) === null)
+      .filter((candidate) => !state.claimed.has(candidate.id) && candidateLabel(candidate) === null)
       .map((candidate) => ({ candidate, score: semanticScore(question, candidate) }))
       .filter(({ score }) => score >= 0.6)
       .sort((left, right) => right.score - left.score);
 
     if (scored.length === 1 || (scored.length > 1 && scored[0].score - scored[1].score >= 0.15)) {
       const match = scored[0];
-      claimed.add(match.candidate.id);
-      mappings.set(question.id, buildMapping(question.id, [match.candidate.id], "answered", "semantic", "high", null));
+      state.claimed.add(match.candidate.id);
+      state.mappings.set(question.id, buildMapping(question.id, [match.candidate.id], "answered", "semantic", "high", null));
       continue;
     }
 
     if (scored.length > 1) {
       const ids = scored.map(({ candidate }) => candidate.id);
-      ids.forEach((id) => claimed.add(id));
-      conflicts.push(`More than one high-confidence semantic answer could match ${question.printedLabel}.`);
-      mappings.set(
+      ids.forEach((id) => state.claimed.add(id));
+      state.conflicts.push(`More than one high-confidence semantic answer could match ${question.printedLabel}.`);
+      state.mappings.set(
         question.id,
         buildMapping(question.id, ids, "needs-review", "none", "medium", "Ambiguous semantic match"),
       );
       continue;
     }
-
-    mappings.set(question.id, buildMapping(question.id, [], "unanswered", "none", "high", null));
   }
 
-  const orderedMappings = questions.map((question) => mappings.get(question.id) as AnswerMapping);
-  const unansweredQuestionIds = orderedMappings.filter((mapping) => mapping.status === "unanswered").map((mapping) => mapping.questionId);
-  const unmatchedCandidateIds = answerCandidates.filter((candidate) => !claimed.has(candidate.id)).map((candidate) => candidate.id);
-  const confidence: Confidence = conflicts.length > 0 ? "medium" : unmatchedCandidateIds.length || unansweredQuestionIds.length ? "medium" : "high";
-
-  return { mappings: orderedMappings, unansweredQuestionIds, unmatchedCandidateIds, conflicts, confidence };
+  return finishMapping(state, questions, answerCandidates);
 }
 
 export function assignAnswerMapping(questionId: string, candidateIds: string[]): AnswerMapping {

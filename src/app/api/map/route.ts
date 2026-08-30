@@ -1,9 +1,14 @@
 import { mapAnswers } from "@/domain/mapping";
 import { MappingRequestSchema, MappingResultSchema } from "@/domain/schemas";
 import { noStoreHeaders, parseJson } from "@/lib/api";
+import { getAnalysisMode } from "@/server/providers/config";
+import { mapWithSemanticReconciliation } from "@/server/providers/mapping";
 
 export async function POST(request: Request) {
   const parsed = await parseJson(request, MappingRequestSchema);
   if ("error" in parsed) return parsed.error;
-  return Response.json(MappingResultSchema.parse(mapAnswers(parsed.data.questions, parsed.data.answerCandidates)), { headers: noStoreHeaders });
+  const result = getAnalysisMode() === "live"
+    ? await mapWithSemanticReconciliation(parsed.data.questions, parsed.data.answerCandidates)
+    : mapAnswers(parsed.data.questions, parsed.data.answerCandidates);
+  return Response.json(MappingResultSchema.parse(result), { headers: noStoreHeaders });
 }
