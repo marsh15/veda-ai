@@ -35,6 +35,7 @@ function sessionReducer(state: SessionState, action: SessionAction): SessionStat
 const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
 
 type PageOutcome = { result: AnalyzePageResult | null; warning: string | null };
+type FailedPage = { kind: DocumentKind; page: PreparedPage; message: string };
 
 function fixtureGrades(mappings: AnswerMapping[]) {
   return estimateGrades({ questions: sampleQuestions, answerCandidates: sampleAnswerCandidates, mappings });
@@ -100,6 +101,7 @@ export function AssessmentApp() {
   const [mappings, setMappings] = useState<AnswerMapping[]>(() => mapAnswers(sampleQuestions, sampleAnswerCandidates).mappings);
   const [gradeSummary, setGradeSummary] = useState<GradeSummary>(() => fixtureGrades(mapAnswers(sampleQuestions, sampleAnswerCandidates).mappings));
   const [workflowWarnings, setWorkflowWarnings] = useState<string[]>([]);
+  const [failedPages, setFailedPages] = useState<FailedPage[]>([]);
   const [isUploading, setIsUploading] = useState(false);
   const [pageIndex, setPageIndex] = useState(0);
   const [zoom, setZoom] = useState(100);
@@ -135,6 +137,7 @@ export function AssessmentApp() {
     setUploads({ questions: [], answers: [] });
     setUploadError({ questions: null, answers: null });
     setWorkflowWarnings([]);
+    setFailedPages([]);
     dispatch({ type: "RESET" });
   }
 
@@ -154,6 +157,10 @@ export function AssessmentApp() {
   }
 
   function startSample() {
+    revokePreparedPageUrls(preparedPages.questions);
+    revokePreparedPageUrls(preparedPages.answers);
+    setPreparedPages({ questions: [], answers: [] });
+    setFailedPages([]);
     dispatch({ type: "START", sample: true });
     startTransition(() => {
       dispatch({ type: "PROGRESS", phase: "extracting_questions" });
@@ -191,6 +198,10 @@ export function AssessmentApp() {
       });
       const extractedAnswers = answerOutcomes.flatMap((outcome) => outcome.result?.answerCandidates ?? []);
       const warnings = [...questionOutcomes, ...answerOutcomes].flatMap((outcome) => outcome.warning ? [outcome.warning] : outcome.result?.warnings ?? []);
+      setFailedPages([
+        ...questionOutcomes.flatMap((outcome, index) => outcome.warning ? [{ kind: "questions" as const, page: questionPages[index], message: outcome.warning }] : []),
+        ...answerOutcomes.flatMap((outcome, index) => outcome.warning ? [{ kind: "answers" as const, page: answerPages[index], message: outcome.warning }] : []),
+      ]);
       dispatch({ type: "PROGRESS", phase: "mapping" });
       const mapped = await postJson<MappingResult>("/api/map", { questions: extractedQuestions, answerCandidates: extractedAnswers });
       setQuestions(extractedQuestions);
@@ -220,8 +231,54 @@ export function AssessmentApp() {
     });
   }
 
+  async function retryFailedPage(failed: FailedPage) {
+    setIsUploading(true);
+    try {
+      const questionIndex = questions.map(({ id, printedLabel }) => ({ id, printedLabel }));
+      const response = await analyzePreparedPage(failed.page, failed.kind, failed.kind === "answers" ? questionIndex : undefined);
+      const nextQuestions = failed.kind === "questions"
+        ? [...questions.filter((question) => !question.sourceRegions.some((region) => region.pageIndex === failed.page.pageIndex)), ...response.questions]
+          .map((question, ordinal) => ({ ...question, ordinal: ordinal + 1 }))
+        : questions;
+      const nextAnswers = failed.kind === "answers"
+        ? [...answerCandidates.filter((answer) => !answer.regions.some((region) => region.pageIndex === failed.page.pageIndex)), ...response.answerCandidates]
+        : answerCandidates;
+      const mapped = await postJson<MappingResult>("/api/map", { questions: nextQuestions, answerCandidates: nextAnswers });
+      setQuestions(nextQuestions);
+      setAnswerCandidates(nextAnswers);
+      setMappings(mapped.mappings);
+      setFailedPages((current) => current.filter((item) => item.page.id !== failed.page.id));
+      setWorkflowWarnings((current) => current.filter((warning) => warning !== failed.message));
+      const grades = await postJson<GradeSummary>("/api/grade", { questions: nextQuestions, answerCandidates: nextAnswers, mappings: mapped.mappings });
+      setGradeSummary(grades);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Retry failed.";
+      setFailedPages((current) => current.map((item) => item.page.id === failed.page.id ? { ...item, message } : item));
+    } finally {
+      setIsUploading(false);
+    }
+  }
+
   function updateMapping(candidate: AnswerCandidate | null) {
-    setMappings((current) => current.map((mapping) => mapping.questionId === activeQuestion.id ? candidate ? assignAnswerMapping(activeQuestion.id, [candidate.id]) : clearAnswerMapping(activeQuestion.id) : mapping));
+    const nextMappings = mappings.map((mapping) => mapping.questionId === activeQuestion.id ? candidate ? assignAnswerMapping(activeQuestion.id, [candidate.id]) : clearAnswerMapping(activeQuestion.id) : mapping);
+    setMappings(nextMappings);
+    setGradeSummary((current) => ({
+      ...current,
+      grades: current.grades.map((grade) => grade.questionId === activeQuestion.id ? {
+        ...grade,
+        status: "unavailable",
+        score: null,
+        verdict: "not-gradable",
+        feedback: "Mapping changed. Refresh AI-estimated feedback before using this grade.",
+        confidence: "low",
+        assumptions: ["The answer mapping changed after feedback was generated."],
+      } : grade),
+    }));
+    if (!session.isSample) {
+      void postJson<GradeSummary>("/api/grade", { questions, answerCandidates, mappings: nextMappings })
+        .then(setGradeSummary)
+        .catch(() => undefined);
+    }
     setRegionCursor(0);
     if (candidate?.regions[0]) setPageIndex(candidate.regions[0].pageIndex);
   }
@@ -255,7 +312,7 @@ export function AssessmentApp() {
   }
 
   if (session.phase === "error") {
-    return <main className="app-shell processing-screen"><Topbar compact /><section className="processing-card" aria-live="assertive"><p className="eyebrow">Session paused</p><h1>We did not process those files.</h1><p>{session.notice}</p><button className="button button-secondary" onClick={() => dispatch({ type: "RESET" })}>Return to upload</button></section></main>;
+    return <main className="app-shell processing-screen"><Topbar compact /><section className="processing-card" aria-live="assertive"><p className="eyebrow">Session paused</p><h1>We did not process those files.</h1><p>{session.notice}</p><button className="button button-secondary" onClick={resetSession}>Return to upload</button></section></main>;
   }
   if (session.phase !== "complete") {
     const detail = phaseDetails[session.phase];
@@ -275,7 +332,7 @@ export function AssessmentApp() {
         <div className="paper-stage">{session.isSample ? <AnswerPaper pageIndex={pageIndex} regions={activeRegions} zoom={zoom} /> : currentAnswerPage ? <PreparedAnswerPage page={currentAnswerPage} regions={activeRegions} zoom={zoom} /> : <p className="viewer-empty">No answer-page preview is available.</p>}</div>
         <div className="region-bar"><button onClick={() => moveRegion(-1)} disabled={activeRegions.length < 2}>← Previous region</button><span>{activeRegions.length ? `Region ${regionCursor + 1} of ${activeRegions.length}` : "No answer region"}</span><button onClick={() => moveRegion(1)} disabled={activeRegions.length < 2}>Next region →</button></div>
       </section>
-      <aside className="detail-pane" aria-label="Selected question details"><div className="detail-kicker"><span>{activeQuestion.printedLabel}</span><StatusBadge mapping={activeMapping} /></div><h2>{activeQuestion.text}</h2><p className="question-stem">{activeQuestion.sharedStem}</p><div className="grade-card"><span>AI-estimated feedback</span><strong>{currentGrade?.score ?? "—"}{currentGrade?.maxScore ? ` / ${currentGrade.maxScore}` : ""}</strong><p>{currentGrade?.feedback}</p></div><div className="mapping-card"><div><strong>Mapped answer</strong><span>{activeAnswers.length ? activeAnswers.map((answer) => answer.printedLabel).join(", ") : "No answer selected"}</span></div><select aria-label="Assign an extracted answer" value={activeAnswers[0]?.id ?? ""} onChange={(event) => updateMapping(answerCandidates.find((answer) => answer.id === event.target.value) ?? null)}><option value="">Mark unanswered</option>{answerCandidates.map((answer) => <option key={answer.id} value={answer.id}>{answer.printedLabel ?? "Unlabelled response"}</option>)}</select><button className="text-button" onClick={() => updateMapping(null)}>Clear mapping</button></div>{workflowWarnings.length > 0 && <div className="review-notice"><strong>Page review needed</strong><p>{workflowWarnings[0]}{workflowWarnings.length > 1 ? ` +${workflowWarnings.length - 1} more` : ""}</p></div>}<div className="review-notice"><strong>Review before use</strong><p>Feedback is provisional because no answer key or rubric was supplied.</p></div><button className="return-button" onClick={() => setTab("questions")}>← Return to questions</button></aside>
+      <aside className="detail-pane" aria-label="Selected question details"><div className="detail-kicker"><span>{activeQuestion.printedLabel}</span><StatusBadge mapping={activeMapping} /></div><h2>{activeQuestion.text}</h2><p className="question-stem">{activeQuestion.sharedStem}</p><div className="grade-card"><span>AI-estimated feedback</span><strong>{currentGrade?.score ?? "—"}{currentGrade?.maxScore ? ` / ${currentGrade.maxScore}` : ""}</strong><p>{currentGrade?.feedback}</p></div><div className="mapping-card"><div><strong>Mapped answer</strong><span>{activeAnswers.length ? activeAnswers.map((answer) => answer.printedLabel).join(", ") : "No answer selected"}</span></div><select aria-label="Assign an extracted answer" value={activeAnswers[0]?.id ?? ""} onChange={(event) => updateMapping(answerCandidates.find((answer) => answer.id === event.target.value) ?? null)}><option value="">Mark unanswered</option>{answerCandidates.map((answer) => <option key={answer.id} value={answer.id}>{answer.printedLabel ?? "Unlabelled response"}</option>)}</select><button className="text-button" onClick={() => updateMapping(null)}>Clear mapping</button></div>{failedPages.length > 0 && <div className="review-notice"><strong>Retry failed pages</strong>{failedPages.map((failed) => <button className="text-button" key={failed.page.id} disabled={isUploading} onClick={() => retryFailedPage(failed)}>Retry {failed.kind} page {failed.page.pageIndex + 1}</button>)}</div>}{workflowWarnings.length > 0 && <div className="review-notice"><strong>Page review needed</strong><p>{workflowWarnings[0]}{workflowWarnings.length > 1 ? ` +${workflowWarnings.length - 1} more` : ""}</p></div>}<div className="review-notice"><strong>Review before use</strong><p>Feedback is provisional because no answer key or rubric was supplied.</p></div><button className="return-button" onClick={() => setTab("questions")}>← Return to questions</button></aside>
     </section>
   </main>;
 }

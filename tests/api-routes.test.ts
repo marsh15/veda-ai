@@ -55,6 +55,21 @@ describe("API request helpers", () => {
     expect((await malformedError.json()).code).toBe("INVALID_JSON");
     expect((await invalidError.json()).code).toBe("INVALID_REQUEST");
   });
+
+  it("rejects oversized JSON before parsing it", async () => {
+    const schema = z.object({ value: z.string() });
+    const request = new Request("http://localhost", {
+      method: "POST",
+      headers: { "content-length": String(2 * 1024 * 1024) },
+      body: "{}",
+    });
+    const result = await parseJson(request, schema);
+    if (!("error" in result)) throw new Error("Expected a request-size error");
+    const error = result.error;
+    if (!error) throw new Error("Expected a response error");
+    expect(error.status).toBe(413);
+    expect((await error.json()).code).toBe("REQUEST_TOO_LARGE");
+  });
 });
 
 describe("mock assessment route handlers", () => {
